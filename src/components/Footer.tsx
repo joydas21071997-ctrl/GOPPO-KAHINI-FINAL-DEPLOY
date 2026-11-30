@@ -144,7 +144,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <FileText className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'ব্যবহারের শর্তাবলী (Terms)' : 'उपयोग की शर्तें'}</span>
+                  <span>{language === 'bn' ? 'ব্যবহারের শর্তাবলী (Terms of Service)' : 'उपयोग की शर्तें (Terms of Service)'}</span>
                 </a>
               </li>
               <li>
@@ -154,7 +154,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'গোপনীয়তা নীতি (Privacy)' : 'गोपनीयता नीति'}</span>
+                  <span>{language === 'bn' ? 'গোপনীয়তা নীতি (Privacy Policy)' : 'गोपनीयता नीति (Privacy Policy)'}</span>
                 </a>
               </li>
               <li>
@@ -164,7 +164,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'রিফান্ড ও বাতিলকরণ নীতি' : 'रिफंड एवं रद्दीकरण'}</span>
+                  <span>{language === 'bn' ? 'রিফান্ড ও বাতিলকরণ নীতি (Refund Policy)' : 'रिफंड एवं रद्दीकरण (Refund Policy)'}</span>
                 </a>
               </li>
               <li>
@@ -184,7 +184,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <Mail className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'সহায়তা ও যোগাযোগ' : 'सहायता और संपर्क'}</span>
+                  <span>{language === 'bn' ? 'সহায়তা ও যোগাযোগ (Contact Us)' : 'सहायता और संपर्क (Contact Us)'}</span>
                 </a>
               </li>
             </ul>
@@ -200,7 +200,7 @@ export const Footer: React.FC<FooterProps> = ({
             </p>
             <div className="p-3 rounded-xl bg-gradient-to-b from-white/[0.03] to-transparent border border-white/[0.05] text-[11px] text-[#A69E95] space-y-1">
               <p className="font-semibold text-[#F5F2EB]">
-                {language === 'bn' ? 'গ্রাহক সহায়তা ডেস্ক' : 'ग्राहक सहायता डेस्क'}
+                {language === 'bn' ? 'গ্রাহক সহায়তা ডেস্ক (Customer Support)' : 'ग्राहक सहायता डेस्क (Customer Support)'}
               </p>
               <a
                 href="/contact"
@@ -209,50 +209,96 @@ export const Footer: React.FC<FooterProps> = ({
               >
                 hello@goppokahini.in
               </a>
-              <p>{language === 'bn' ? 'সকাল ১০টা - রাত ৮টা (সোম-রবি)' : 'सुबह 10:00 - रात 8:00 (सोम-रवि)'}</p>
+              <p>{language === 'bn' ? 'সোম - শনি: সকাল ১০:০০ - সন্ধ্যা ৬:০০ IST' : 'सोम - शनि: सुबह 10:00 - शाम 6:00 IST'}</p>
             </div>
           </div>
         </div>
 
-        {/* Bottom Bar: Copyright, Language Selector & Discreet Admin Key */}
-        <div className="pt-8 border-t border-white/[0.06] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#8C847C]">
-          <p>{t.footer.copyright}</p>
-          <div className="flex items-center gap-3">
-            <span className="text-[#6D6660]">{t.switchLanguagePrompt}:</span>
-            <button
-              type="button"
-              onClick={() => onChangeLanguage('bn')}
-              className={`px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer ${
-                language === 'bn'
-                  ? 'bg-red-500/20 text-red-300 font-semibold border border-red-500/30'
-                  : 'hover:text-[#F5F2EB]'
-              }`}
-            >
-              বাংলা
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeLanguage('hi')}
-              className={`px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer ${
-                language === 'hi'
-                  ? 'bg-red-500/20 text-red-300 font-semibold border border-red-500/30'
-                  : 'hover:text-[#F5F2EB]'
-              }`}
-            >
-              हिंदी
-            </button>
+        {/* Sole Proprietorship & Payment Gateway Compliance Section */}
+        <div className="pt-8 border-t border-white/[0.08] space-y-4">
+          <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#9E968F]">
+            <p className="text-center md:text-left leading-relaxed text-[#D5CEC5]">
+              © 2026 goppokahini.in. Owned and operated by JD Productions (Proprietor: Joy Das). Bardhaman, West Bengal, India.
+            </p>
+            <nav aria-label="Mandatory Legal Links" className="flex flex-wrap items-center justify-center md:justify-end gap-x-4 gap-y-1.5 text-xs">
+              <a
+                href={getRoutePath({ view: 'page', page: 'about' })}
+                onClick={(e) => navigateInfoPage(e, 'about')}
+                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
+              >
+                About Us
+              </a>
+              <span className="text-white/20" aria-hidden="true">·</span>
+              <a
+                href={getRoutePath({ view: 'page', page: 'contact' })}
+                onClick={(e) => navigateInfoPage(e, 'contact')}
+                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
+              >
+                Contact Us
+              </a>
+              <span className="text-white/20" aria-hidden="true">·</span>
+              <a
+                href={getRoutePath({ view: 'page', page: 'privacy' })}
+                onClick={(e) => navigateInfoPage(e, 'privacy')}
+                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
+              >
+                Privacy Policy & Terms of Service
+              </a>
+              <span className="text-white/20" aria-hidden="true">·</span>
+              <a
+                href={getRoutePath({ view: 'page', page: 'refund' })}
+                onClick={(e) => navigateInfoPage(e, 'refund')}
+                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
+              >
+                Refund & Cancellation Policy
+              </a>
+            </nav>
+          </div>
 
-            {/* Small discreet key icon for instant Admin Panel entrance requested by user */}
-            <span className="text-white/10" aria-hidden="true">·</span>
-            <a
-              href="/admin"
-              onClick={(e) => handleRouteLink(e, { view: 'admin' })}
-              title={language === 'bn' ? 'এডমিন স্টুডিও (Admin Studio)' : 'एडमिन स्टूडियो'}
-              className="inline-flex items-center justify-center h-6 w-6 rounded text-[#6D6660] hover:text-[#EF4444] hover:bg-white/[0.06] transition-colors cursor-pointer"
-              aria-label="Admin Studio Key"
-            >
-              <Key className="h-3.5 w-3.5" />
-            </a>
+          {/* Bottom Bar: Language Selector & Discreet Admin Key */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#8C847C] pt-2 border-t border-white/[0.04]">
+            <p className="text-[11px] text-[#7A736C]">
+              {language === 'bn'
+                ? 'ডিজিটাল কনটেন্ট স্ট্রিমিং ও একক অ্যাক্সেস পাস প্ল্যাটফর্ম · আরবিআই অনুমোদিত পেমেন্ট গেটওয়ে সুরক্ষিত'
+                : 'डिजिटल कंटेंट स्ट्रीमिंग एवं एकल एक्सेस पास प्लेटफ़ॉर्म · आरबीआई अधिकृत पेमेंट गेटवे सुरक्षित'}
+            </p>
+            <div className="flex items-center gap-3">
+              <span className="text-[#6D6660]">{t.switchLanguagePrompt}:</span>
+              <button
+                type="button"
+                onClick={() => onChangeLanguage('bn')}
+                className={`px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer ${
+                  language === 'bn'
+                    ? 'bg-red-500/20 text-red-300 font-semibold border border-red-500/30'
+                    : 'hover:text-[#F5F2EB]'
+                }`}
+              >
+                বাংলা
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeLanguage('hi')}
+                className={`px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer ${
+                  language === 'hi'
+                    ? 'bg-red-500/20 text-red-300 font-semibold border border-red-500/30'
+                    : 'hover:text-[#F5F2EB]'
+                }`}
+              >
+                हिंदी
+              </button>
+
+              {/* Small discreet key icon for instant Admin Panel entrance requested by user */}
+              <span className="text-white/10" aria-hidden="true">·</span>
+              <a
+                href="/admin"
+                onClick={(e) => handleRouteLink(e, { view: 'admin' })}
+                title={language === 'bn' ? 'এডমিন স্টুডিও (Admin Studio)' : 'एडमिन स्टूडियो'}
+                className="inline-flex items-center justify-center h-6 w-6 rounded text-[#6D6660] hover:text-[#EF4444] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                aria-label="Admin Studio Key"
+              >
+                <Key className="h-3.5 w-3.5" />
+              </a>
+            </div>
           </div>
         </div>
       </div>
