@@ -1432,47 +1432,6 @@ export default function App() {
                   </a>
                 </div>
 
-                {/* Public Pricing & Product Showcase Section (Payment Gateway Compliance & Verification) */}
-                <section
-                  aria-label="Public Pricing and Product Information"
-                  className="rounded-2xl bg-gradient-to-r from-red-950/20 via-[#131017] to-white/[0.02] border border-white/[0.08] hover:border-red-500/30 p-4 sm:p-5 shadow-lg transition-all space-y-3"
-                >
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div className="space-y-1.5 max-w-2xl">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/10 border border-red-500/20 text-[11px] font-semibold text-[#EF4444] tracking-wide">
-                          <Ticket className="h-3 w-3" />
-                          <span>{language === 'bn' ? 'অফিসিয়াল সার্ভিস ও মূল্যতালিকা' : 'आधिकारिक सेवा एवं मूल्य सूची'}</span>
-                        </span>
-                        <span className="text-[11px] text-[#A69E95] font-mono-num">
-                          JD Productions · Proprietor: Joy Das
-                        </span>
-                      </div>
-                      <h3 className="text-base sm:text-lg font-bold text-[#F5F2EB]">
-                        Digital Story & Audio-Visual Access Pass
-                      </h3>
-                      <p className="text-xs sm:text-sm text-[#B6ABA1] leading-relaxed">
-                        Instant digital streaming access to exclusive Bengali supernatural horror stories, rural family dramas, and original short films produced by JD Productions on goppokahini.in.
-                      </p>
-                    </div>
-
-                    <div className="shrink-0 flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 border-t sm:border-t-0 sm:border-l border-white/[0.08] pt-3 sm:pt-0 sm:pl-5">
-                      <div className="text-left sm:text-right">
-                        <span className="text-[11px] text-[#9E968F] uppercase tracking-wider block">Standard Price</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-2xl font-extrabold text-[#F5F2EB] font-mono-num">₹9</span>
-                          <span className="text-xs text-[#A69E95] font-mono-num">(INR)</span>
-                        </div>
-                        <span className="text-[11px] text-emerald-400 font-medium block">per pass / episode access</span>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] text-[#A69E95] bg-white/[0.03] px-2.5 py-1 rounded-lg border border-white/[0.06]">
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>RBI-Authorized Gateways</span>
-                      </span>
-                    </div>
-                  </div>
-                </section>
-
                 {/* Home Ad Slot 1: Top (Below Hero & Quick Filter Strip) */}
                 <AdSlotContainer
                   placement="home_top"

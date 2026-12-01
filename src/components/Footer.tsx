@@ -218,41 +218,8 @@ export const Footer: React.FC<FooterProps> = ({
         <div className="pt-8 border-t border-white/[0.08] space-y-4">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-[#9E968F]">
             <p className="text-center md:text-left leading-relaxed text-[#D5CEC5]">
-              © 2026 goppokahini.in. Owned and operated by JD Productions (Proprietor: Joy Das). Bardhaman, West Bengal, India.
+              © 2026 goppokahini.in | A unit of JD Productions. All rights reserved.
             </p>
-            <nav aria-label="Mandatory Legal Links" className="flex flex-wrap items-center justify-center md:justify-end gap-x-4 gap-y-1.5 text-xs">
-              <a
-                href={getRoutePath({ view: 'page', page: 'about' })}
-                onClick={(e) => navigateInfoPage(e, 'about')}
-                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
-              >
-                About Us
-              </a>
-              <span className="text-white/20" aria-hidden="true">·</span>
-              <a
-                href={getRoutePath({ view: 'page', page: 'contact' })}
-                onClick={(e) => navigateInfoPage(e, 'contact')}
-                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
-              >
-                Contact Us
-              </a>
-              <span className="text-white/20" aria-hidden="true">·</span>
-              <a
-                href={getRoutePath({ view: 'page', page: 'privacy' })}
-                onClick={(e) => navigateInfoPage(e, 'privacy')}
-                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
-              >
-                Privacy Policy & Terms of Service
-              </a>
-              <span className="text-white/20" aria-hidden="true">·</span>
-              <a
-                href={getRoutePath({ view: 'page', page: 'refund' })}
-                onClick={(e) => navigateInfoPage(e, 'refund')}
-                className="text-[#C8BFB5] hover:text-[#EF4444] transition-colors cursor-pointer"
-              >
-                Refund & Cancellation Policy
-              </a>
-            </nav>
           </div>
 
           {/* Bottom Bar: Language Selector & Discreet Admin Key */}
