@@ -263,9 +263,10 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       audioUrl?: string;
       videoUrl?: string;
       mediaType?: 'audio' | 'video';
+      isFree?: boolean;
       synopsis: string;
     }>
-  >([{ id: 'ep-1', title: 'পর্ব ১: সূচনা', durationLabel: '14:30', synopsis: '' }]);
+  >([{ id: 'ep-1', title: 'পর্ব ১: সূচনা', durationLabel: '14:30', isFree: false, synopsis: '' }]);
 
   // Audio Recorder State (in-browser recording)
   const [isRecording, setIsRecording] = useState(false);
@@ -1005,6 +1006,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         audioUrl: ep.audioUrl,
         videoUrl: ep.videoUrl,
         mediaType: ep.mediaType || (s.category === 'animation' || s.category === 'films' ? 'video' : 'audio'),
+        isFree: Boolean(ep.isFree),
         synopsis: ep.synopsis || '',
       })),
     );
@@ -1036,6 +1038,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         durationLabel: '14:30',
         synopsis: '',
         mediaType: initialMediaType,
+        isFree: false,
       },
     ]);
   };
@@ -1162,6 +1165,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       audioUrl: ep.audioUrl?.trim() || undefined,
       videoUrl: ep.videoUrl?.trim() || undefined,
       mediaType: ep.mediaType || formMediaType,
+      ...(ep.isFree ? { isFree: true } : {}),
       synopsis: ep.synopsis.trim() || formSynopsis.slice(0, 140),
     }));
 
@@ -2353,11 +2357,31 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 <label className="block text-xs font-semibold text-[#F5F2EB]">টিকিট মূল্য (₹ Inr)</label>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   value={formPrice}
-                  onChange={(e) => setFormPrice(Number(e.target.value))}
+                  onChange={(e) => setFormPrice(Math.max(0, Number(e.target.value) || 0))}
                   className="w-full h-10 px-3 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono-num text-[#EF4444] font-bold focus:outline-none focus:border-[#EF4444]"
                 />
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {[
+                    { price: 0, label: '₹0 (ফ্রি)' },
+                    { price: 6, label: '₹6' },
+                    { price: 9, label: '₹9' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.price}
+                      type="button"
+                      onClick={() => setFormPrice(opt.price)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono-num font-semibold border transition-colors cursor-pointer ${
+                        formPrice === opt.price
+                          ? 'bg-[#EF4444]/20 border-[#EF4444] text-[#F5F2EB]'
+                          : 'bg-white/[0.03] border-white/[0.08] text-[#A69E95] hover:text-[#F5F2EB]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -2588,37 +2612,77 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
             {/* Dynamic Episodes Editor: Video & Audio Controls */}
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="font-editorial text-sm font-bold text-[#F5F2EB]">
                     {formLanguage === 'hi' ? 'कहानी के अध्याय (Episodes List)' : 'গল্পের পর্বসমূহ (Episodes List)'} — {episodes.length}
                   </h3>
                   <p className="text-xs text-[#A69E95]">
                     {formMediaType === 'video'
-                      ? 'প্রতিটি পর্বের জন্য ভিডিও ফাইল (.mp4) আপলোড বা ভিডিও লিঙ্ক এবং অডিও যুক্ত করতে পারেন।'
-                      : 'প্রতিটি পর্বের অডিও ফাইল আপলোড বা সরাসরি রেকর্ড করে যুক্ত করতে পারেন।'}
+                      ? 'প্রতিটি পর্বের জন্য ভিডিও/অডিও এবং কোন পর্ব ফ্রি বা পেইড থাকবে তা নির্ধারণ করুন।'
+                      : 'প্রতিটি পর্বের অডিও যুক্ত করুন এবং কোন পর্ব ফ্রি প্রিভিউ ও কোনটি পেইড থাকবে তা সিলেক্ট করুন।'}
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEpisodes((prev) => [
-                      ...prev,
-                      {
-                        id: `ep-${prev.length + 1}`,
-                        title: formLanguage === 'hi' ? `अध्याय ${prev.length + 1}` : `পর্ব ${prev.length + 1}`,
-                        durationLabel: '15:00',
-                        synopsis: '',
-                        mediaType: formMediaType,
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-red-400 cursor-pointer"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>+ নতুন পর্ব যোগ করুন</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {formPrice > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEpisodes((prev) =>
+                            prev.map((ep, idx) => ({ ...ep, isFree: idx === 0 })),
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                      >
+                        প্রথম ১টি ফ্রি
+                      </button>
+                      {episodes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEpisodes((prev) =>
+                              prev.map((ep, idx) => ({ ...ep, isFree: idx < 2 })),
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                        >
+                          প্রথম ২টি ফ্রি
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEpisodes((prev) => prev.map((ep) => ({ ...ep, isFree: false })))
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] font-semibold text-[#A69E95] cursor-pointer"
+                      >
+                        সব পেইড
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEpisodes((prev) => [
+                        ...prev,
+                        {
+                          id: `ep-${prev.length + 1}`,
+                          title: formLanguage === 'hi' ? `अध्याय ${prev.length + 1}` : `পর্ব ${prev.length + 1}`,
+                          durationLabel: '15:00',
+                          synopsis: '',
+                          mediaType: formMediaType,
+                          isFree: false,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-red-400 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>+ নতুন পর্ব যোগ করুন</span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -2627,8 +2691,41 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                     key={ep.id}
                     className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-3"
                   >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.05]">
+                      <span className="text-xs font-mono-num font-bold text-red-400">
+                        পর্ব #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {formPrice > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEpisodes((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, isFree: !item.isFree } : item,
+                                ),
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                              ep.isFree
+                                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                                : 'bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25'
+                            }`}
+                          >
+                            {ep.isFree
+                              ? '✓ ফ্রি পর্ব (Free Preview)'
+                              : `🔒 পেইড (₹${formPrice} — ক্লিক করে ফ্রি করুন)`}
+                          </button>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">
+                            ✓ সম্পূর্ণ ফ্রি গল্প
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                      <div className="sm:col-span-1 text-xs font-mono-num font-bold text-red-400">
+                      <div className="sm:col-span-1 text-xs font-mono-num font-bold text-red-400 hidden sm:block">
                         #{idx + 1}
                       </div>
 

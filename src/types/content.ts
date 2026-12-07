@@ -25,6 +25,7 @@ export interface Episode {
   audioUrl?: string;
   videoUrl?: string;
   mediaType?: 'audio' | 'video';
+  isFree?: boolean;
 }
 
 export interface StoryItem {

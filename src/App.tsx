@@ -67,6 +67,7 @@ import {
   getStoryProgress,
   hasExhaustedListens,
   hasVerifiedStoryAccess,
+  isEpisodeFree,
   isFreeStory,
   isPremiumStory,
 } from './utils/contentClassification';
@@ -1019,8 +1020,8 @@ export default function App() {
     }
   };
 
-  const checkUserStoryAccess = (story: StoryItem): boolean => {
-    if (isFreeStory(story)) return true;
+  const checkUserStoryAccess = (story: StoryItem, episode?: Episode): boolean => {
+    if (isEpisodeFree(story, episode)) return true;
     return hasVerifiedStoryAccess(user, story);
   };
 
@@ -1030,7 +1031,7 @@ export default function App() {
   };
 
   const handlePlayEpisode = (story: StoryItem, episode: Episode, startPos = 0) => {
-    if (!checkUserStoryAccess(story)) {
+    if (!checkUserStoryAccess(story, episode)) {
       setCheckoutTarget({
         open: true,
         itemType: 'story_ticket',
@@ -1076,7 +1077,7 @@ export default function App() {
   };
 
   const handleEpisodeComplete = async (story: StoryItem, episode: Episode) => {
-    if (!authToken || !user) return;
+    if (!authToken || !user || isEpisodeFree(story, episode)) return;
     try {
       const res = await fetch(`/api/stories/${encodeURIComponent(story.id)}/complete-listen`, {
         method: 'POST',

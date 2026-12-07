@@ -1,4 +1,4 @@
-import type { PlaybackProgress, StoryItem, UserProfile } from '../types/content';
+import type { Episode, PlaybackProgress, StoryItem, UserProfile } from '../types/content';
 
 /**
  * Determines whether a story is Free (Ad-Supported) vs Premium (Individually Ticketed Ad-Free)
@@ -10,6 +10,18 @@ export function isFreeStory(story: StoryItem): boolean {
 
 export function isPremiumStory(story: StoryItem): boolean {
   return story.ticketPriceInr > 0;
+}
+
+export function isEpisodeFree(story: StoryItem, episode?: Episode): boolean {
+  return isFreeStory(story) || Boolean(episode?.isFree);
+}
+
+export function hasEpisodeAccess(
+  user: UserProfile | null,
+  story: StoryItem,
+  episode?: Episode,
+): boolean {
+  return isEpisodeFree(story, episode) || hasVerifiedStoryAccess(user, story);
 }
 
 /**

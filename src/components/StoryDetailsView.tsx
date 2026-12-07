@@ -6,6 +6,7 @@ import {
   getRemainingListens,
   hasExhaustedListens,
   hasVerifiedStoryAccess,
+  isEpisodeFree,
   isFreeStory,
   isPremiumStory,
 } from '../utils/contentClassification';
@@ -58,7 +59,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
   const openAuthorizedEpisodeVideo = async (ep: Episode) => {
     const rawUrl = ep.videoUrl || '';
     if (!rawUrl) return;
-    if (isFreeStory(story) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
+    if (isEpisodeFree(story, ep) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
       setActiveVideoModal({
         url: rawUrl,
         title: `${story.title} — ${ep.title}`,
@@ -417,6 +418,21 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                       · <span className="font-mono-num">₹{story.ticketPriceInr}</span>
                     </span>
                   </button>
+
+                  {(() => {
+                    const firstFreeEp = story.episodes.find((ep) => ep.isFree);
+                    if (!firstFreeEp) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onPlayEpisode(story, firstFreeEp)}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        <span>ফ্রি পর্ব #{firstFreeEp.number} শুনুন</span>
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -445,6 +461,8 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
         <div className="divide-y divide-white/[0.04] rounded-2xl border border-white/[0.06] bg-gradient-to-b from-[#120F16] to-[#0B090E] overflow-hidden">
           {story.episodes.map((ep) => {
             const isCurrentEpisode = activeTrackId === ep.id;
+            const epIsFree = isEpisodeFree(story, ep);
+            const canPlayEp = hasFullAccess || epIsFree;
             const epProgress = progress.find(
               (p) => p.storyId === story.id && p.episodeId === ep.id && !p.isTrailer,
             );
@@ -454,7 +472,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                 className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
               >
                 <div className="space-y-1.5 max-w-2xl flex-1">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-mono-num text-xs text-red-400">
                       {String(ep.number).padStart(2, '0')}
                     </span>
@@ -475,6 +493,11 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                     <span className="font-mono-num text-xs text-[#A69E95]">
                       · {ep.durationLabel}
                     </span>
+                    {!isFree && ep.isFree && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+                        {t.badges.free}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs sm:text-sm text-[#A69E95] leading-relaxed">
                     {ep.synopsis}
@@ -491,7 +514,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                 </div>
 
                 <div className="shrink-0 flex flex-wrap items-center gap-2">
-                  {hasFullAccess ? (
+                  {canPlayEp ? (
                     <>
                       {ep.videoUrl && (
                         <button
@@ -517,7 +540,9 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                         <span>
                           {isCurrentEpisode && isPlaying
                             ? t.player.nowPlaying
-                            : t.storyDetails.playEpisode}
+                            : !isFree && ep.isFree
+                              ? t.hero.listenFree
+                              : t.storyDetails.playEpisode}
                         </span>
                       </button>
                     </>

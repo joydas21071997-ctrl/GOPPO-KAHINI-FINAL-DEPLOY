@@ -18,6 +18,7 @@ import {
   getRemainingListens,
   hasExhaustedListens,
   hasVerifiedStoryAccess,
+  isEpisodeFree,
   isFreeStory,
 } from '../utils/contentClassification';
 import { getEpisodePath, getStoryPath } from '../utils/routes';
@@ -68,7 +69,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   const openAuthorizedVideoTheater = async () => {
     const rawUrl = episode.videoUrl || '';
     if (!rawUrl) return;
-    if (isFreeStory(story) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
+    if (isEpisodeFree(story, episode) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
       setAuthorizedVideoUrl(rawUrl);
       setVideoTheaterOpen(true);
       return;
@@ -100,8 +101,10 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   };
 
   const isFree = isFreeStory(story);
+  const epIsFree = isEpisodeFree(story, episode);
   const hasVerifiedAccess = hasVerifiedStoryAccess(user, story);
   const hasFullAccess = isFree || hasVerifiedAccess;
+  const canPlayCurrentEpisode = epIsFree || hasFullAccess;
   const remainingListens = getRemainingListens(user, story.id);
   const exhaustedListens = hasExhaustedListens(user, story.id);
 
@@ -208,10 +211,10 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
 
         <div className="lg:col-span-8 space-y-6">
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-red-400">
-            {isFree ? (
+            {epIsFree ? (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-xs font-bold text-emerald-300">
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>{t.badges.freeAdSupported}</span>
+                <span>{isFree ? t.badges.freeAdSupported : t.badges.free}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/35 text-xs font-bold text-amber-300">
@@ -280,11 +283,11 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
 
           {/* Primary Play / Video / Unlock Actions */}
           <div className="rounded-2xl bg-gradient-to-b from-[#16131A] via-[#120F16] to-[#0C0A0E] border border-red-500/20 p-5 sm:p-6 space-y-4 shadow-xl">
-            {hasFullAccess ? (
+            {canPlayCurrentEpisode ? (
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
                   <p className="text-sm text-emerald-300 font-medium">
-                    {isFree ? t.storyDetails.freeAccessNote : t.storyDetails.unlockedViaTicket}
+                    {epIsFree ? t.storyDetails.freeAccessNote : t.storyDetails.unlockedViaTicket}
                   </p>
                   {typeof remainingListens === 'number' && remainingListens > 0 && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300 font-mono-num">
@@ -382,6 +385,8 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
           <div className="divide-y divide-white/[0.04] rounded-2xl border border-white/[0.06] bg-gradient-to-b from-[#120F16] to-[#0B090E] overflow-hidden">
             {story.episodes.map((ep) => {
               const isSelected = ep.id === episode.id;
+              const siblingFree = isEpisodeFree(story, ep);
+              const canPlaySibling = hasFullAccess || siblingFree;
               return (
                 <div
                   key={ep.id}
@@ -407,13 +412,18 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
                       <span className="font-mono-num text-xs text-[#A69E95] shrink-0">
                         · {ep.durationLabel}
                       </span>
+                      {!isFree && ep.isFree && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300 shrink-0">
+                          {t.badges.free}
+                        </span>
+                      )}
                     </div>
                     {ep.synopsis && (
                       <p className="text-xs text-[#A69E95] line-clamp-2">{ep.synopsis}</p>
                     )}
                   </div>
 
-                  {hasFullAccess ? (
+                  {canPlaySibling ? (
                     <button
                       type="button"
                       onClick={() => onPlayEpisode(story, ep)}
@@ -423,7 +433,14 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
                       <span>{t.storyDetails.playEpisode}</span>
                     </button>
                   ) : (
-                    <Lock className="h-4 w-4 text-[#EF4444] shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => onBuyTicket(story)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-xs text-[#A69E95] hover:text-[#F5F2EB] shrink-0 cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5 text-[#EF4444]" />
+                      <span className="font-mono-num">₹{story.ticketPriceInr}</span>
+                    </button>
                   )}
                 </div>
               );

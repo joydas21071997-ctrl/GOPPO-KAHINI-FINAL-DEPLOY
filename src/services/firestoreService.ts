@@ -592,6 +592,7 @@ function buildStoryFirestorePayload(story: StoryItem) {
       audioKey: (ep.audioKey || `${storyId}_ep_${idx + 1}`).slice(0, 140),
       synopsis: (ep.synopsis || '').slice(0, 1000),
       mediaType: ep.mediaType === 'video' ? 'video' : 'audio',
+      ...(ep.isFree ? { isFree: true } : {}),
       ...(ep.audioUrl ? { audioUrl: ep.audioUrl.slice(0, 1000) } : {}),
       ...(ep.videoUrl ? { videoUrl: ep.videoUrl.slice(0, 1000) } : {}),
     })),

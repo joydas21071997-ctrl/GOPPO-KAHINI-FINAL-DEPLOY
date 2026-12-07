@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Lock,
   Pause,
   Play,
   RotateCcw,
@@ -14,7 +15,7 @@ import {
 import type { Episode, StoryItem } from '../types/content';
 import type { UIStrings } from '../i18n/translations';
 import { resolveArtworkUrl } from '../utils/artworkRegistry';
-import { isPremiumStory } from '../utils/contentClassification';
+import { isEpisodeFree, isPremiumStory } from '../utils/contentClassification';
 import { ArtworkImage } from './ArtworkImage';
 import { AdSlotContainer, type AdSettings } from './AdSlotContainer';
 
@@ -100,19 +101,18 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
     const resolveStreamUrls = async () => {
       const isTrailer = track.isTrailer;
-      const isFree = !isPremiumStory(track.story);
+      const isFree = isEpisodeFree(track.story, track.episode);
       const rawAudio = isTrailer ? track.story.trailerAudioUrl : track.episode?.audioUrl;
       const rawVideo = isTrailer ? track.story.trailerVideoUrl : track.episode?.videoUrl;
 
       const audioNeedsAuth =
         !isTrailer &&
-        !isFree &&
-        (!rawAudio || (rawAudio.startsWith('/api/uploads/') && !rawAudio.includes('mt=')));
+        ((!isFree && (!rawAudio || (rawAudio.startsWith('/api/uploads/') && !rawAudio.includes('mt=')))) ||
+          (Boolean(rawAudio) && rawAudio!.startsWith('/api/uploads/') && !rawAudio!.includes('mt=')));
 
       const videoNeedsAuth =
         Boolean(rawVideo) &&
         !isTrailer &&
-        !isFree &&
         rawVideo!.startsWith('/api/uploads/') &&
         !rawVideo!.includes('mt=');
 
@@ -270,12 +270,15 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   const currentEpIndex = track.episode
     ? track.story.episodes.findIndex((e) => e.id === track.episode?.id)
     : -1;
-  const hasPrevEp = !track.isTrailer && canPlayEpisodes && currentEpIndex > 0;
+  const prevEp = currentEpIndex > 0 ? track.story.episodes[currentEpIndex - 1] : undefined;
+  const nextEp =
+    currentEpIndex >= 0 && currentEpIndex < track.story.episodes.length - 1
+      ? track.story.episodes[currentEpIndex + 1]
+      : undefined;
+  const hasPrevEp =
+    !track.isTrailer && Boolean(prevEp) && (canPlayEpisodes || isEpisodeFree(track.story, prevEp));
   const hasNextEp =
-    !track.isTrailer &&
-    canPlayEpisodes &&
-    currentEpIndex >= 0 &&
-    currentEpIndex < track.story.episodes.length - 1;
+    !track.isTrailer && Boolean(nextEp) && (canPlayEpisodes || isEpisodeFree(track.story, nextEp));
 
   const togglePlay = async () => {
     const audio = audioRef.current;
@@ -390,7 +393,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
                 <span className="text-xs font-semibold text-[#EF4444]">
                   {track.isTrailer ? t.player.promotionalTrailer : t.player.fullEpisode}
                 </span>
-                {track.isTrailer ? (
+                {track.isTrailer || isEpisodeFree(track.story, track.episode) ? (
                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
                     {t.player.freePreviewLabel}
                   </span>
@@ -562,36 +565,61 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
               </div>
 
               {/* Episode Selector inside Full Player */}
-              {canPlayEpisodes && track.story.episodes.length > 1 && (
-                <div className="pt-2 space-y-2">
-                  <h3 className="text-xs font-semibold text-[#9E968F]">
-                    {t.player.episodeListHeading}
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {track.story.episodes.map((ep) => {
-                      const active = !track.isTrailer && track.episode?.id === ep.id;
-                      return (
-                        <button
-                          key={ep.id}
-                          type="button"
-                          onClick={() => onSelectEpisode(track.story, ep)}
-                          className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer ${
-                            active
-                              ? 'bg-red-500/15 border-red-500/30 text-red-300'
-                              : 'bg-white/[0.02] border-white/[0.05] text-[#9E968F] hover:text-[#F5F2EB] hover:bg-white/[0.04]'
-                          }`}
-                        >
-                          <span className="truncate pr-2">{ep.title}</span>
-                          <span className="font-mono-num shrink-0 text-[#EF4444]">{ep.durationLabel}</span>
-                        </button>
-                      );
-                    })}
+              {track.story.episodes.length > 1 &&
+                (canPlayEpisodes ||
+                  track.story.episodes.some((ep) => isEpisodeFree(track.story, ep))) && (
+                  <div className="pt-2 space-y-2">
+                    <h3 className="text-xs font-semibold text-[#9E968F]">
+                      {t.player.episodeListHeading}
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {track.story.episodes.map((ep) => {
+                        const active = !track.isTrailer && track.episode?.id === ep.id;
+                        const epUnlocked = canPlayEpisodes || isEpisodeFree(track.story, ep);
+                        return (
+                          <button
+                            key={ep.id}
+                            type="button"
+                            onClick={() => onSelectEpisode(track.story, ep)}
+                            className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer ${
+                              active
+                                ? 'bg-red-500/15 border-red-500/30 text-red-300'
+                                : epUnlocked
+                                  ? 'bg-white/[0.02] border-white/[0.05] text-[#9E968F] hover:text-[#F5F2EB] hover:bg-white/[0.04]'
+                                  : 'bg-white/[0.015] border-white/[0.04] text-[#7D7670] hover:text-[#F5F2EB] hover:border-red-500/30'
+                            }`}
+                          >
+                            <span className="truncate pr-2 flex items-center gap-1.5">
+                              {!epUnlocked && <Lock className="h-3 w-3 text-[#EF4444] shrink-0" />}
+                              <span className="truncate">{ep.title}</span>
+                            </span>
+                            <span className="font-mono-num shrink-0 flex items-center gap-1.5">
+                              {!canPlayEpisodes && isEpisodeFree(track.story, ep) && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                                  {t.badges.free}
+                                </span>
+                              )}
+                              {!epUnlocked && (
+                                <span className="text-[10px] text-[#EF4444] font-semibold">
+                                  ₹{track.story.ticketPriceInr}
+                                </span>
+                              )}
+                              <span className="text-[#EF4444]">{ep.durationLabel}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
               <AdSlotContainer
                 placement="free_player_banner"
-                isAdFreeContent={Boolean(isAdFreeUser) || (!track.isTrailer && isPremiumStory(track.story))}
+                isAdFreeContent={
+                  Boolean(isAdFreeUser) ||
+                  (!track.isTrailer &&
+                    !isEpisodeFree(track.story, track.episode) &&
+                    isPremiumStory(track.story))
+                }
                 adSettings={adSettings}
               />
             </div>
@@ -604,7 +632,12 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         <div className="fixed bottom-0 inset-x-0 z-40 bg-gradient-to-r from-[#0E0C11]/95 via-[#110E14]/95 to-[#0D0B10]/95 backdrop-blur-xl border-t border-white/[0.08] shadow-2xl shadow-black">
           <AdSlotContainer
             placement="player_banner"
-            isAdFreeContent={Boolean(isAdFreeUser) || (!track.isTrailer && isPremiumStory(track.story))}
+            isAdFreeContent={
+              Boolean(isAdFreeUser) ||
+              (!track.isTrailer &&
+                !isEpisodeFree(track.story, track.episode) &&
+                isPremiumStory(track.story))
+            }
             adSettings={adSettings}
             compact
             className="mx-auto max-w-md !my-1 !bg-transparent !border-0 !shadow-none"

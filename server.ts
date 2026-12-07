@@ -628,7 +628,8 @@ function sanitizeStoriesForViewer(stories: StoryItem[], user: UserProfile | null
     };
 
     const sanitizedEpisodes = (story.episodes || []).map((ep) => {
-      if (!entitled) {
+      const epAccessible = entitled || (isPublished && Boolean(ep.isFree));
+      if (!epAccessible) {
         // Security: redact premium episode URLs for unauthenticated/unpaid visitors
         const { audioUrl: _a, videoUrl: _v, ...safeEp } = ep;
         return safeEp;
@@ -688,7 +689,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       stripMediaTokenQuery(s.coverArt) === targetUrl ||
       stripMediaTokenQuery(s.heroArt) === targetUrl;
 
-    const inEpisode = s.episodes.some(
+    const matchedEpisodes = s.episodes.filter(
       (ep) =>
         stripMediaTokenQuery(ep.audioUrl) === targetUrl ||
         stripMediaTokenQuery(ep.videoUrl) === targetUrl,
@@ -701,10 +702,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         referencedInDraftOnly = true;
       }
     }
-    if (inEpisode) {
+    if (matchedEpisodes.length > 0) {
       if (s.publicationStatus !== 'published') {
         referencedInDraftOnly = true;
-      } else if (s.ticketPriceInr <= 0) {
+      } else if (s.ticketPriceInr <= 0 || matchedEpisodes.some((ep) => Boolean(ep.isFree))) {
         referencedInFreeOrTrailer = true;
       } else {
         premiumOwning.push(s);
@@ -1480,9 +1481,18 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    // Free content and Admin/Staff previews do not consume paid ticket listens
+    const requestedEpId =
+      typeof req.body?.episodeId === 'string' ? req.body.episodeId.trim() : '';
+    const requestedEpisode = requestedEpId
+      ? story.episodes.find((ep) => ep.id === requestedEpId)
+      : story.episodes.length === 1
+        ? story.episodes[0]
+        : undefined;
+
+    // Free content, free preview episodes, and Admin/Staff previews do not consume paid ticket listens
     if (
       story.ticketPriceInr <= 0 ||
+      Boolean(requestedEpisode?.isFree) ||
       user.role === 'admin' ||
       hasStaffPermission(user, 'manage_stories')
     ) {
@@ -1527,13 +1537,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    const requestedEpId =
-      typeof req.body?.episodeId === 'string' ? req.body.episodeId.trim() : '';
-    const targetEpisode = requestedEpId
-      ? story.episodes.find((ep) => ep.id === requestedEpId)
-      : story.episodes.length === 1
-        ? story.episodes[0]
-        : undefined;
+    const targetEpisode = requestedEpisode;
 
     if (!targetEpisode && story.episodes.length > 0) {
       res.status(400).json({ error: 'Valid episodeId is required for story completion.' });
@@ -1545,9 +1549,11 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       ent.completedEpisodeIdsInCycle.push(targetEpisode.id);
     }
 
+    const paidEpisodes = story.episodes.filter((ep) => !ep.isFree);
+    const episodesForCycle = paidEpisodes.length > 0 ? paidEpisodes : story.episodes;
     const allEpisodesDone =
-      story.episodes.length === 0 ||
-      story.episodes.every((ep) => ent.completedEpisodeIdsInCycle.includes(ep.id));
+      episodesForCycle.length === 0 ||
+      episodesForCycle.every((ep) => ent.completedEpisodeIdsInCycle.includes(ep.id));
 
     let listenCompleted = false;
     if (allEpisodesDone) {
@@ -1658,7 +1664,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    const isFree = story.ticketPriceInr <= 0;
+    const isFree = story.ticketPriceInr <= 0 || Boolean(ep.isFree);
     if (!isFree && !isAuthorizedStaff) {
       if (!user) {
         res.status(401).json({ error: 'Authentication required for premium media.' });
@@ -1719,7 +1725,14 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     let durationSeconds = story.trailerDurationSeconds || 40;
 
     if (trackType === 'episode') {
-      const isFree = story.ticketPriceInr <= 0 && story.publicationStatus === 'published';
+      const ep = story.episodes.find((e) => e.id === trackId);
+      if (!ep) {
+        res.status(404).send('Episode not found');
+        return;
+      }
+      const isFree =
+        story.publicationStatus === 'published' &&
+        (story.ticketPriceInr <= 0 || Boolean(ep.isFree));
       const mtQuery = typeof req.query.mt === 'string' ? req.query.mt.trim() : '';
       const verifiedMt = mtQuery ? verifySignedMediaToken(MEDIA_SIGNING_SECRET, mtQuery) : null;
       const validSignedToken = Boolean(
@@ -1744,11 +1757,6 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         }
       }
 
-      const ep = story.episodes.find((e) => e.id === trackId);
-      if (!ep) {
-        res.status(404).send('Episode not found');
-        return;
-      }
       audioKey = ep.audioKey;
       durationSeconds = ep.durationSeconds || 75;
     }
@@ -2551,6 +2559,7 @@ Respond with strictly valid JSON in this exact structure:
                 ep.mediaType ||
                 (body.category === 'animation' || body.category === 'films' ? 'video' : 'audio'),
               synopsis: (ep.synopsis || '').slice(0, 1000),
+              ...(ep.isFree ? { isFree: true } : {}),
             }))
           : [
               {
