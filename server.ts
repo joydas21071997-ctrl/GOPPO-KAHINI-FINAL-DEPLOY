@@ -2762,11 +2762,19 @@ Respond with strictly valid JSON in this exact structure:
     const nPassPrice = Number(req.body?.nPassMonthlyPriceInr);
     if (nPassPrice && nPassPrice > 0) {
       state.nPassMonthlyPriceInr = nPassPrice;
-      saveState();
     }
+    if (req.body?.paymentGateway) {
+      const pg = req.body.paymentGateway;
+      process.env.PAYMENT_GATEWAY_ENABLED = pg.enabled !== false ? 'true' : 'false';
+      if (typeof pg.keyId === 'string') process.env.PAYMENT_GATEWAY_KEY_ID = pg.keyId.trim();
+      if (typeof pg.keySecret === 'string') process.env.PAYMENT_GATEWAY_KEY_SECRET = pg.keySecret.trim();
+      if (typeof pg.webhookSecret === 'string') process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET = pg.webhookSecret.trim();
+    }
+    saveState();
     res.json({
       nPassMonthlyPriceInr: state.nPassMonthlyPriceInr || NPASS_MONTHLY_PRICE_INR,
       categories: computeCategories(),
+      paymentGatewayConfigured: Boolean(process.env.PAYMENT_GATEWAY_KEY_ID && process.env.PAYMENT_GATEWAY_KEY_SECRET),
     });
   });
 

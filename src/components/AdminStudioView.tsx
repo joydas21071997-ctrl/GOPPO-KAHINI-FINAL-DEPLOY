@@ -311,6 +311,52 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     }>
   >([{ id: 'ep-1', title: 'পর্ব ১: সূচনা', durationLabel: '14:30', isFree: false, synopsis: '' }]);
 
+  // Payment Gateway (Cashfree / Razorpay) Config State
+  const [pgProvider, setPgProvider] = useState<'cashfree' | 'razorpay' | 'sandbox'>('cashfree');
+  const [pgKeyId, setPgKeyId] = useState('');
+  const [pgKeySecret, setPgKeySecret] = useState('');
+  const [pgWebhookSecret, setPgWebhookSecret] = useState('');
+  const [pgEnabled, setPgEnabled] = useState(true);
+
+  const handleSavePaymentGateway = async () => {
+    const activeToken = await getFreshAuthToken();
+    if (!activeToken) {
+      setStatusBanner('সেশন পাওয়া যায়নি। পুনরায় সাইন ইন করুন।');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({
+          nPassMonthlyPriceInr: customNPassPrice,
+          paymentGateway: {
+            provider: pgProvider,
+            enabled: pgEnabled,
+            keyId: pgKeyId.trim(),
+            keySecret: pgKeySecret.trim(),
+            webhookSecret: pgWebhookSecret.trim(),
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সফলভাবে সংরক্ষিত হয়েছে!');
+      } else {
+        setStatusBanner(data.error || 'পেমেন্ট সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।');
+      }
+    } catch (err) {
+      console.error('Payment gateway save error:', err);
+      setStatusBanner(`ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Audio Recorder State (in-browser recording)
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -1487,11 +1533,12 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           setActiveTab('catalog');
         }
       } else {
-        const data = await res.json();
-        setStatusBanner(data.error || 'সংরক্ষণ ব্যর্থ হয়েছে।');
+        const data = await res.json().catch(() => ({}));
+        setStatusBanner(data.error || `সংরক্ষণ ব্যর্থ হয়েছে (${res.status} ${res.statusText})`);
       }
-    } catch {
-      setStatusBanner('নেটওয়ার্ক ত্রুটি ঘটেছে।');
+    } catch (err) {
+      console.error('Story submission error:', err);
+      setStatusBanner(`সার্ভার/নেটওয়ার্ক ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -4051,6 +4098,92 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#EF4444] text-white font-semibold text-xs cursor-pointer shadow-md shadow-red-950/30"
                 >
                   আপডেট করুন
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Payment Gateway (Cashfree / Razorpay) Configuration Card */}
+          {isOwnerAdmin && (
+            <div className="p-6 rounded-2xl bg-gradient-to-b from-[#16131A] via-[#100D14] to-[#09080B] border border-white/[0.08] shadow-xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="font-editorial text-lg font-bold text-[#F5F2EB]">
+                    পেমেন্ট গেটওয়ে এপিআই কনফিগারেশন (Cashfree / Razorpay)
+                  </h2>
+                  <p className="text-xs text-[#A69E95]">
+                    আপনার ক্যাশফ্রি বা রেজরপে (Cashfree / Razorpay) API Key, Secret এবং Webhook এখানে পেস্ট করুন।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPgEnabled(!pgEnabled)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    pgEnabled
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                      : 'bg-red-500/15 text-red-300 border-red-500/30'
+                  }`}
+                >
+                  {pgEnabled ? 'পেমেন্ট গেটওয়ে চালিত (ON)' : 'পেমেন্ট গেটওয়ে বন্ধ (OFF)'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#A69E95]">গেটসওয়ে প্রোভাইডার</label>
+                  <select
+                    value={pgProvider}
+                    onChange={(e: any) => setPgProvider(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                  >
+                    <option value="cashfree">Cashfree Payments (ক্যাশফ্রি)</option>
+                    <option value="razorpay">Razorpay (রেজরপে)</option>
+                    <option value="sandbox">Test Sandbox / Manual</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#A69E95]">App ID / Key ID</label>
+                  <input
+                    type="text"
+                    value={pgKeyId}
+                    onChange={(e) => setPgKeyId(e.target.value)}
+                    placeholder="যেমন: CF123456... বা rzp_live_..."
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label className="text-xs font-semibold text-[#A69E95]">Secret Key (এপিআই সিক্রেট)</label>
+                  <input
+                    type="password"
+                    value={pgKeySecret}
+                    onChange={(e) => setPgKeySecret(e.target.value)}
+                    placeholder="আপনার সিক্রেট কি এখানে পেস্ট করুন"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label className="text-xs font-semibold text-[#A69E95]">Webhook Secret (ঐচ্ছিক)</label>
+                  <input
+                    type="password"
+                    value={pgWebhookSecret}
+                    onChange={(e) => setPgWebhookSecret(e.target.value)}
+                    placeholder="ওয়েবহুক সিক্রেট এখানে পেস্ট করুন"
+                    className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSavePaymentGateway}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#EF4444] text-white font-semibold text-xs cursor-pointer shadow-md shadow-red-950/30"
+                >
+                  পেমেন্ট সেটিংস সংরক্ষণ করুন
                 </button>
               </div>
             </div>
