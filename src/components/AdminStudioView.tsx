@@ -60,7 +60,7 @@ import {
   requestAndGenerateFcmToken,
   uploadMediaFileToFirebaseStorage,
 } from '../firebase';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, setDoc } from 'firebase/firestore';
 import {
   deleteEditorFromFirestore,
   deleteStoryFromFirestore,
@@ -319,20 +319,19 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   const [pgEnabled, setPgEnabled] = useState(true);
 
   const handleSavePaymentGateway = async () => {
-    const activeToken = await getFreshAuthToken();
-    if (!activeToken) {
-      setStatusBanner('সেশন পাওয়া যায়নি। পুনরায় সাইন ইন করুন।');
+    const user = auth?.currentUser;
+    if (!user) {
+      setStatusBanner('সেশন পাওয়া যায়নি। অনুগ্রহ করে Google-এ সাইন ইন করুন।');
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeToken}`,
-        },
-        body: JSON.stringify({
+      if (!db) {
+        throw new Error('Firestore database is not initialized.');
+      }
+      await setDoc(
+        doc(db, 'settings', 'platform'),
+        {
           nPassMonthlyPriceInr: customNPassPrice,
           paymentGateway: {
             provider: pgProvider,
@@ -341,16 +340,13 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
             keySecret: pgKeySecret.trim(),
             webhookSecret: pgWebhookSecret.trim(),
           },
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সফলভাবে সংরক্ষিত হয়েছে!');
-      } else {
-        setStatusBanner(data.error || 'পেমেন্ট সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।');
-      }
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+      setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সরাসরি Firestore-এ সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err) {
-      console.error('Payment gateway save error:', err);
+      console.error('Payment gateway direct save error:', err);
       setStatusBanner(`ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
@@ -1392,13 +1388,10 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setStatusBanner('হিন্দি স্টোরি টেমপ্লেট সফলভাবে লোড করা হয়েছে!');
   };
 
-  // Save story as Draft or Published
   const submitStoryWithStatus = async (targetStatus: PublicationStatus) => {
-    const activeToken =
-      (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null) ||
-      authToken;
-    if (!activeToken) {
-      setStatusBanner('সংরক্ষণ করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
+    const user = auth?.currentUser;
+    if (!user) {
+      setStatusBanner('সংরক্ষণ করতে অনুগ্রহ করে আগে স্টুডিওতে Google-এ সাইন ইন করুন।');
       return;
     }
 
@@ -1427,13 +1420,14 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
     setBusy(true);
 
+    const storyId = editingId || `story_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const parsedEpisodes = episodes.map((ep, idx) => ({
-      id: ep.id || `${editingId || 'story'}-ep-${idx + 1}`,
+      id: ep.id || `${storyId}-ep-${idx + 1}`,
       number: idx + 1,
       title: ep.title.trim() || `Episode ${idx + 1}`,
       durationLabel: ep.durationLabel.trim() || '14:00',
       durationSeconds: 75,
-      audioKey: `${editingId || 'story'}_ep_${idx + 1}`,
+      audioKey: `${storyId}_ep_${idx + 1}`,
       audioUrl: ep.audioUrl?.trim() || undefined,
       videoUrl: ep.videoUrl?.trim() || undefined,
       storagePath: ep.storagePath?.trim() || undefined,
@@ -1444,101 +1438,63 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
     const finalCoverArt = customArtworkUrl || formCoverArt;
 
+    const newStoryItem: StoryItem = {
+      id: storyId,
+      language: formLanguage,
+      category: formCategory,
+      mediaType: formMediaType,
+      collections: ['new'],
+      isFeaturedHero: targetStatus === 'draft' ? false : formIsFeaturedHero,
+      updatedAt: new Date().toISOString(),
+      title: effectiveTitle,
+      subtitle: formSubtitle.trim(),
+      synopsis: formSynopsis.trim(),
+      writer: formWriter.trim() || 'Goppo Kahini Studio',
+      narrator: formNarrator.trim() || 'Goppo Kahini Ensemble',
+      genre: effectiveGenre,
+      coverArt: finalCoverArt,
+      heroArt: finalCoverArt,
+      trailerTitle: formLanguage === 'hi' ? `ट्रेलर — ${effectiveTitle}` : `ট্রেলার — ${effectiveTitle}`,
+      trailerDurationLabel: '00:45',
+      trailerDurationSeconds: 40,
+      trailerAudioKey: `${storyId}_trailer`,
+      trailerAudioUrl: trailerAudioUrl.trim() || undefined,
+      trailerVideoUrl: trailerVideoUrl.trim() || undefined,
+      totalDurationLabel: formDuration.trim() || '20m',
+      ticketPriceInr: formPrice,
+      accessPolicy: formAccessPolicy,
+      publicationStatus: targetStatus,
+      releaseYear: 2026,
+      episodes: parsedEpisodes,
+    };
+
     try {
-      const res = await fetch('/api/admin/stories', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeToken}`,
-        },
-        body: JSON.stringify({
-          id: editingId || undefined,
-          language: formLanguage,
-          category: formCategory,
-          mediaType: formMediaType,
-          title: effectiveTitle,
-          subtitle: formSubtitle.trim(),
-          genre: effectiveGenre,
-          synopsis: formSynopsis.trim(),
-          writer: formWriter.trim() || 'Goppo Kahini Studio',
-          narrator: formNarrator.trim() || 'Goppo Kahini Ensemble',
-          coverArt: finalCoverArt,
-          heroArt: finalCoverArt,
-          trailerTitle: formLanguage === 'hi' ? `ट्रेलर — ${effectiveTitle}` : `ট্রেলার — ${effectiveTitle}`,
-          trailerDurationLabel: '00:45',
-          trailerDurationSeconds: 40,
-          trailerAudioUrl: trailerAudioUrl.trim() || undefined,
-          trailerVideoUrl: trailerVideoUrl.trim() || undefined,
-          totalDurationLabel: formDuration.trim() || '20m',
-          ticketPriceInr: formPrice,
-          accessPolicy: formAccessPolicy,
-          publicationStatus: targetStatus,
-          isFeaturedHero: targetStatus === 'draft' ? false : formIsFeaturedHero,
-          episodes: parsedEpisodes,
-        }),
-      });
+      if (!db) {
+        throw new Error('Firestore database is not initialized.');
+      }
+      await setDoc(doc(db, 'stories', storyId), newStoryItem, { merge: true });
 
-      if (res.ok) {
-        const data = await res.json();
-        setStories(data.stories);
-        onCatalogUpdated({ stories: data.stories, categories: data.categories });
-        const savedStory = (data.stories as StoryItem[]).find((s) =>
-          data.savedStoryId
-            ? s.id === data.savedStoryId
-            : editingId
-              ? s.id === editingId
-              : s.title === effectiveTitle && s.language === formLanguage,
-        );
+      const updatedStories = stories.some((s) => s.id === storyId)
+        ? stories.map((s) => (s.id === storyId ? newStoryItem : s))
+        : [newStoryItem, ...stories];
 
-        let firestoreOk = Boolean(data.firestoreSynced);
-        let firestoreSyncError = '';
-        if (savedStory && isFirebaseConfigured && db) {
-          try {
-            await syncStoryToFirestore(savedStory);
-            firestoreOk = true;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : '';
-            firestoreSyncError = msg;
-          }
-        }
+      setStories(updatedStories);
+      onCatalogUpdated({ stories: updatedStories, categories });
 
-        clearLocalStoryDraft();
+      clearLocalStoryDraft();
 
-        if (!firestoreOk && isFirebaseConfigured) {
-          if (savedStory) {
-            setEditingId(savedStory.id);
-          }
-          setFormPubStatus(targetStatus);
-          setStatusBanner(
-            `সতর্কতা: গল্পটি ও পর্বগুলো সার্ভারে সেভ হয়েছে, কিন্তু Firestore-এ সিঙ্ক হয়নি (${
-              firestoreSyncError.toLowerCase().includes('permission')
-                ? 'Firestore পারমিশন ত্রুটি — অনুগ্রহ করে joydas.21071997@gmail.com অ্যাকাউন্ট দিয়ে Google লগইন নিশ্চিত করুন'
-                : firestoreSyncError.includes('FIREBASE_AUTH_REQUIRED')
-                  ? 'Firestore সিঙ্কের জন্য স্টুডিওতে Google সাইন-ইন প্রয়োজন'
-                  : 'Firestore সংযোগ বা রুলস যাচাই করুন'
-            })।`,
-          );
-          return;
-        }
-
-        if (targetStatus === 'draft') {
-          if (savedStory) {
-            setEditingId(savedStory.id);
-          }
-          setFormPubStatus('draft');
-          setStatusBanner('গল্প ও পর্বসমূহ ড্রাফট হিসেবে সার্ভার ও Firestore-এ সংরক্ষিত হয়েছে!');
-        } else {
-          setStatusBanner('গল্প ও সব পর্ব সফলভাবে সার্ভার ও Firestore-এ প্রকাশিত হয়েছে!');
-          resetForm();
-          setActiveTab('catalog');
-        }
+      if (targetStatus === 'draft') {
+        setEditingId(storyId);
+        setFormPubStatus('draft');
+        setStatusBanner('গল্প ও পর্বসমূহ ড্রাফট হিসেবে সরাসরি Firestore-এ সংরক্ষিত হয়েছে!');
       } else {
-        const data = await res.json().catch(() => ({}));
-        setStatusBanner(data.error || `সংরক্ষণ ব্যর্থ হয়েছে (${res.status} ${res.statusText})`);
+        setStatusBanner('গল্প ও সব পর্ব সফলভাবে সরাসরি Firestore-এ প্রকাশিত হয়েছে!');
+        resetForm();
+        setActiveTab('catalog');
       }
     } catch (err) {
-      console.error('Story submission error:', err);
-      setStatusBanner(`সার্ভার/নেটওয়ার্ক ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
+      console.error('Direct Firestore story save error:', err);
+      setStatusBanner(`Firestore সংরক্ষণ ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
