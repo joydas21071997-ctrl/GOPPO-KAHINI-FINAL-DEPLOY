@@ -1753,19 +1753,19 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     };
 
     const canUseClientFirebaseStorage = Boolean(
-      isFirebaseStorageConfigured && auth?.currentUser && auth.currentUser.emailVerified,
+      isFirebaseStorageConfigured && auth?.currentUser
     );
     let firebaseWarning: string | undefined;
 
-    // 1. Free media (artwork / trailer): upload straight to Firebase Storage /stories/free/...
-    if (accessTier === 'free' && canUseClientFirebaseStorage) {
+    // 1. Direct Firebase Storage Client SDK upload (bucket: goppo-kahini.firebasestorage.app)
+    if (canUseClientFirebaseStorage) {
       try {
-        updateProgressUi(5, 'Firebase Storage বাকেটে আপলোড হচ্ছে...');
+        updateProgressUi(5, 'Firebase Storage (goppo-kahini.firebasestorage.app)-এ আপলোড হচ্ছে...');
         const uploaded = await uploadMediaFileToFirebaseStorage(
           file,
           folder,
-          (pct) => updateProgressUi(Math.max(5, pct), 'Firebase Storage বাকেটে আপলোড হচ্ছে...'),
-          'free',
+          (pct) => updateProgressUi(Math.max(5, pct), 'Firebase Storage-এ আপলোড হচ্ছে...'),
+          accessTier,
         );
         return {
           url: uploaded.url,

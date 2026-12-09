@@ -376,12 +376,6 @@ export async function uploadMediaFileToFirebaseStorage(
         window.clearTimeout(stallTimer);
         if (settled) return;
         settled = true;
-        if (resolvedTier === 'premium') {
-          // Never call getDownloadURL() on premium media so capability tokens never leak;
-          // playback stays strictly gated behind server entitlement & signed streaming.
-          resolve({ url: '', storagePath });
-          return;
-        }
         try {
           const url = await getDownloadURL(uploadTask.snapshot.ref);
           resolve({ url, storagePath });
