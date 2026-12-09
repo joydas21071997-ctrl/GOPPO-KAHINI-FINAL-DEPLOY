@@ -55,6 +55,7 @@ export interface StoryItem {
   ticketPriceInr: number;
   accessPolicy: AccessPolicy;
   publicationStatus: PublicationStatus;
+  scheduledPublishAt?: string;
   releaseYear: number;
   episodes: Episode[];
 }
