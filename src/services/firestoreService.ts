@@ -554,8 +554,23 @@ export async function deleteFcmTokenFromFirestore(uid: string, token: string): P
   }
 }
 
+function stripInternalMediaToken(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/api/audio/')) {
+    return trimmed.split('?')[0];
+  }
+  return trimmed;
+}
+
 function buildStoryFirestorePayload(story: StoryItem) {
   const storyId = sanitizeId(story.id);
+  const cleanCover = stripInternalMediaToken(story.coverArt) || 'bn_cover_salbon';
+  const cleanHero = stripInternalMediaToken(story.heroArt || story.coverArt) || 'bn_hero_zamindar';
+  const cleanTrailerAudio = stripInternalMediaToken(story.trailerAudioUrl);
+  const cleanTrailerVideo = stripInternalMediaToken(story.trailerVideoUrl);
+
   const payload: Record<string, unknown> = {
     id: storyId,
     language: story.language === 'hi' ? 'hi' : 'bn',
@@ -568,8 +583,8 @@ function buildStoryFirestorePayload(story: StoryItem) {
     writer: (story.writer || 'Goppo Kahini Studio').trim().slice(0, 120),
     narrator: (story.narrator || 'Goppo Kahini Ensemble').trim().slice(0, 120),
     genre: (story.genre || 'Thriller').trim().slice(0, 100),
-    coverArt: (story.coverArt || 'bn_cover_salbon').trim().slice(0, 500),
-    heroArt: (story.heroArt || story.coverArt || 'bn_hero_zamindar').trim().slice(0, 500),
+    coverArt: cleanCover.slice(0, 1000),
+    heroArt: cleanHero.slice(0, 1000),
     trailerTitle: (story.trailerTitle || `Trailer — ${story.title}`).trim().slice(0, 220),
     trailerDurationLabel: (story.trailerDurationLabel || '00:45').trim().slice(0, 20),
     trailerDurationSeconds: Math.min(
@@ -587,33 +602,40 @@ function buildStoryFirestorePayload(story: StoryItem) {
     isFeaturedHero: Boolean(story.isFeaturedHero),
     releaseYear: Math.min(2100, Math.max(1900, Number(story.releaseYear) || 2026)),
     collections: Array.isArray(story.collections) ? story.collections.slice(0, 10) : ['new'],
-    episodes: (Array.isArray(story.episodes) ? story.episodes : []).slice(0, 100).map((ep, idx) => ({
-      id: ep.id || `${storyId}-ep-${idx + 1}`,
-      number: ep.number || idx + 1,
-      title: (ep.title || `Episode ${idx + 1}`).slice(0, 200),
-      durationLabel: (ep.durationLabel || '14:00').slice(0, 20),
-      durationSeconds: Number(ep.durationSeconds) || 75,
-      audioKey: (ep.audioKey || `${storyId}_ep_${idx + 1}`).slice(0, 140),
-      synopsis: (ep.synopsis || '').slice(0, 1000),
-      mediaType: ep.mediaType === 'video' ? 'video' : 'audio',
-      ...(ep.isFree ? { isFree: true } : {}),
-      ...(ep.audioUrl ? { audioUrl: ep.audioUrl.slice(0, 1000) } : {}),
-      ...(ep.videoUrl ? { videoUrl: ep.videoUrl.slice(0, 1000) } : {}),
-    })),
+    episodes: (Array.isArray(story.episodes) ? story.episodes : []).slice(0, 100).map((ep, idx) => {
+      const cleanEpAudio = stripInternalMediaToken(ep.audioUrl);
+      const cleanEpVideo = stripInternalMediaToken(ep.videoUrl);
+      return {
+        id: ep.id || `${storyId}-ep-${idx + 1}`,
+        number: ep.number || idx + 1,
+        title: (ep.title || `Episode ${idx + 1}`).slice(0, 200),
+        durationLabel: (ep.durationLabel || '14:00').slice(0, 20),
+        durationSeconds: Number(ep.durationSeconds) || 75,
+        audioKey: (ep.audioKey || `${storyId}_ep_${idx + 1}`).slice(0, 140),
+        synopsis: (ep.synopsis || '').slice(0, 1000),
+        mediaType: ep.mediaType === 'video' ? 'video' : 'audio',
+        ...(ep.isFree ? { isFree: true } : {}),
+        ...(cleanEpAudio ? { audioUrl: cleanEpAudio.slice(0, 1000) } : {}),
+        ...(cleanEpVideo ? { videoUrl: cleanEpVideo.slice(0, 1000) } : {}),
+        ...(ep.storagePath ? { storagePath: ep.storagePath.slice(0, 500) } : {}),
+      };
+    }),
     updatedAt: serverTimestamp(),
   };
 
-  if (story.trailerAudioUrl) {
-    payload.trailerAudioUrl = story.trailerAudioUrl.slice(0, 1000);
+  if (cleanTrailerAudio) {
+    payload.trailerAudioUrl = cleanTrailerAudio.slice(0, 1000);
   }
-  if (story.trailerVideoUrl) {
-    payload.trailerVideoUrl = story.trailerVideoUrl.slice(0, 1000);
+  if (cleanTrailerVideo) {
+    payload.trailerVideoUrl = cleanTrailerVideo.slice(0, 1000);
   }
   return payload;
 }
 
 export async function syncStoryToFirestore(story: StoryItem): Promise<void> {
-  if (!isFirebaseConfigured || !db || !auth?.currentUser) return;
+  if (!isFirebaseConfigured || !db || !auth?.currentUser) {
+    throw new Error('FIREBASE_AUTH_REQUIRED_FOR_FIRESTORE_SYNC');
+  }
   const storyId = sanitizeId(story.id);
   const path = `stories/${storyId}`;
   try {

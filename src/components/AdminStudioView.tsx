@@ -39,6 +39,9 @@ import {
   Bell,
   FileText,
   RotateCcw,
+  AlertTriangle,
+  Cloud,
+  Loader2,
 } from 'lucide-react';
 import {
   sendPasswordResetEmail,
@@ -127,6 +130,7 @@ interface LocalStoryDraftBackup {
     durationLabel: string;
     audioUrl?: string;
     videoUrl?: string;
+    storagePath?: string;
     mediaType?: 'audio' | 'video';
     isFree?: boolean;
     synopsis: string;
@@ -300,6 +304,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       durationLabel: string;
       audioUrl?: string;
       videoUrl?: string;
+      storagePath?: string;
       mediaType?: 'audio' | 'video';
       isFree?: boolean;
       synopsis: string;
@@ -331,6 +336,16 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   // Platform & N Pass settings
   const [customNPassPrice, setCustomNPassPrice] = useState(nPassPriceInr);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [activeUpload, setActiveUpload] = useState<{
+    target: string;
+    label: string;
+    fileName: string;
+    progress: number;
+    phase: string;
+  } | null>(null);
+  const [uploadTargetNotes, setUploadTargetNotes] = useState<
+    Record<string, { ok: boolean; warning?: string; text: string }>
+  >({});
   const [firestoreDiag, setFirestoreDiag] = useState<{
     checked: boolean;
     connected: boolean;
@@ -826,10 +841,11 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     }
   }, [authToken, user]);
 
-  // Flash banner clear timer
+  // Flash banner clear timer (keep errors/warnings visible longer so scrolled users don't miss them)
   useEffect(() => {
     if (statusBanner) {
-      const timer = setTimeout(() => setStatusBanner(null), 4000);
+      const isErrorOrWarning = /(ত্রুটি|ব্যর্থ|সতর্কতা|পারমিশন|নেটওয়ার্ক|সমস্যা)/.test(statusBanner);
+      const timer = setTimeout(() => setStatusBanner(null), isErrorOrWarning ? 12000 : 7000);
       return () => clearTimeout(timer);
     }
   }, [statusBanner]);
@@ -1073,11 +1089,13 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         durationLabel: ep.durationLabel,
         audioUrl: ep.audioUrl,
         videoUrl: ep.videoUrl,
+        storagePath: ep.storagePath,
         mediaType: ep.mediaType || (s.category === 'animation' || s.category === 'films' ? 'video' : 'audio'),
         isFree: Boolean(ep.isFree),
         synopsis: ep.synopsis || '',
       })),
     );
+    setUploadTargetNotes({});
     setActiveTab('create_edit');
   };
 
@@ -1210,6 +1228,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setTrailerAudioUrl('');
     setTrailerVideoUrl('');
     setCustomArtworkUrl(null);
+    setUploadTargetNotes({});
     const initialMediaType = formCategory === 'animation' || formCategory === 'films' ? 'video' : 'audio';
     setFormMediaType(initialMediaType);
     setEpisodes([
@@ -1371,6 +1390,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       audioKey: `${editingId || 'story'}_ep_${idx + 1}`,
       audioUrl: ep.audioUrl?.trim() || undefined,
       videoUrl: ep.videoUrl?.trim() || undefined,
+      storagePath: ep.storagePath?.trim() || undefined,
       mediaType: ep.mediaType || formMediaType,
       ...(ep.isFree ? { isFree: true } : {}),
       synopsis: ep.synopsis.trim() || formSynopsis.slice(0, 140),
@@ -1417,28 +1437,52 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         setStories(data.stories);
         onCatalogUpdated({ stories: data.stories, categories: data.categories });
         const savedStory = (data.stories as StoryItem[]).find((s) =>
-          editingId ? s.id === editingId : s.title === effectiveTitle && s.language === formLanguage,
+          data.savedStoryId
+            ? s.id === data.savedStoryId
+            : editingId
+              ? s.id === editingId
+              : s.title === effectiveTitle && s.language === formLanguage,
         );
-        if (savedStory) {
-          void syncStoryToFirestore(savedStory).catch((err) => {
+
+        let firestoreOk = Boolean(data.firestoreSynced);
+        let firestoreSyncError = '';
+        if (savedStory && isFirebaseConfigured && db) {
+          try {
+            await syncStoryToFirestore(savedStory);
+            firestoreOk = true;
+          } catch (err) {
             const msg = err instanceof Error ? err.message : '';
-            if (msg.toLowerCase().includes('permission')) {
-              setStatusBanner(
-                'গল্পটি সার্ভারে সেভ হয়েছে, তবে Firestore-এ সিঙ্ক করতে পারমিশন ত্রুটি হয়েছে। অনুগ্রহ করে অ্যাডমিন অ্যাকাউন্টে Google দিয়ে সাইন ইন করে Firestore রুল যাচাই করুন।',
-              );
-            }
-          });
+            firestoreSyncError = msg;
+          }
         }
+
         clearLocalStoryDraft();
+
+        if (!firestoreOk && isFirebaseConfigured) {
+          if (savedStory) {
+            setEditingId(savedStory.id);
+          }
+          setFormPubStatus(targetStatus);
+          setStatusBanner(
+            `সতর্কতা: গল্পটি ও পর্বগুলো সার্ভারে সেভ হয়েছে, কিন্তু Firestore-এ সিঙ্ক হয়নি (${
+              firestoreSyncError.toLowerCase().includes('permission')
+                ? 'Firestore পারমিশন ত্রুটি — অনুগ্রহ করে joydas.21071997@gmail.com অ্যাকাউন্ট দিয়ে Google লগইন নিশ্চিত করুন'
+                : firestoreSyncError.includes('FIREBASE_AUTH_REQUIRED')
+                  ? 'Firestore সিঙ্কের জন্য স্টুডিওতে Google সাইন-ইন প্রয়োজন'
+                  : 'Firestore সংযোগ বা রুলস যাচাই করুন'
+            })।`,
+          );
+          return;
+        }
 
         if (targetStatus === 'draft') {
           if (savedStory) {
             setEditingId(savedStory.id);
           }
           setFormPubStatus('draft');
-          setStatusBanner('গল্পটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে! আপনার কাজ শেষে ক্যাটালগের "ড্রাফট" সেকশন থেকে আবার এডিট করে প্রকাশ করতে পারবেন।');
+          setStatusBanner('গল্প ও পর্বসমূহ ড্রাফট হিসেবে সার্ভার ও Firestore-এ সংরক্ষিত হয়েছে!');
         } else {
-          setStatusBanner('গল্প সফলভাবে সংরক্ষিত ও Firebase/ক্যাটালগে যুক্ত হয়েছে!');
+          setStatusBanner('গল্প ও সব পর্ব সফলভাবে সার্ভার ও Firestore-এ প্রকাশিত হয়েছে!');
           resetForm();
           setActiveTab('catalog');
         }
@@ -1660,39 +1704,81 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     }
   };
 
-  // Upload Media Helper: Free assets try Firebase Storage first; Premium assets & Editor fallbacks use hardened chunked backend storage
+  const formatFirebaseStorageFailure = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.includes('storage/unauthorized')) {
+      return 'Firebase Storage অনুমতি পায়নি (storage.rules বা ইমেল যাচাই করুন)';
+    }
+    if (raw.includes('FIREBASE_STORAGE_TIMEOUT')) {
+      return 'Firebase Storage বাকেটে সংযোগ হতে সময় বেশি লাগছে (বাকেট তৈরি বা CORS চেক করুন)';
+    }
+    if (raw.includes('storage/object-not-found') || raw.includes('storage/bucket-not-found')) {
+      return 'Firebase Storage বাকেট পাওয়া যায়নি';
+    }
+    return raw ? raw.slice(0, 120) : 'Firebase Storage-এ সিঙ্ক হয়নি';
+  };
+
+  // Upload Media Helper:
+  // - Free assets (artwork/trailers) try Firebase Storage (/stories/free/...) first with server fallback.
+  // - Episode media (audio/video) uploads to hardened backend vault (/api/uploads/prem_...) AND mirrors directly
+  //   from the verified Admin session into protected Firebase Storage (/stories/premium/...) without public tokens.
   const uploadMediaWithFirebaseFallback = async (
     file: File,
     folder: 'audio' | 'video' | 'artwork',
     mediaType: 'audio' | 'video' | 'image',
     accessTier: 'free' | 'premium' = 'free',
-  ): Promise<{ url: string; viaCloudBucket: boolean }> => {
+    targetKey = 'artwork',
+    targetLabel = 'মিডিয়া ফাইল',
+  ): Promise<{
+    url: string;
+    storagePath?: string;
+    viaCloudBucket: boolean;
+    firebaseWarning?: string;
+  }> => {
     const activeToken = await getFreshAuthToken();
     if (!activeToken) {
       throw new Error('অ্যাডমিন সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় স্টুডিওতে সাইন ইন করুন।');
     }
 
-    if (
-      accessTier === 'free' &&
-      isFirebaseStorageConfigured &&
-      auth?.currentUser &&
-      auth.currentUser.emailVerified
-    ) {
+    const updateProgressUi = (pct: number, phase: string) => {
+      const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+      setUploadProgress(clamped);
+      setActiveUpload({
+        target: targetKey,
+        label: targetLabel,
+        fileName: file.name,
+        progress: clamped,
+        phase,
+      });
+    };
+
+    const canUseClientFirebaseStorage = Boolean(
+      isFirebaseStorageConfigured && auth?.currentUser && auth.currentUser.emailVerified,
+    );
+    let firebaseWarning: string | undefined;
+
+    // 1. Free media (artwork / trailer): upload straight to Firebase Storage /stories/free/...
+    if (accessTier === 'free' && canUseClientFirebaseStorage) {
       try {
-        setUploadProgress(5);
+        updateProgressUi(5, 'Firebase Storage বাকেটে আপলোড হচ্ছে...');
         const uploaded = await uploadMediaFileToFirebaseStorage(
           file,
           folder,
-          (pct) => setUploadProgress(pct),
+          (pct) => updateProgressUi(Math.max(5, pct), 'Firebase Storage বাকেটে আপলোড হচ্ছে...'),
           'free',
         );
-        return { url: uploaded.url, viaCloudBucket: true };
-      } catch {
-        // Bucket may not exist, rules may differ, or CORS blocked; seamlessly use hardened server upload
+        return {
+          url: uploaded.url,
+          storagePath: uploaded.storagePath,
+          viaCloudBucket: true,
+        };
+      } catch (err) {
+        firebaseWarning = formatFirebaseStorageFailure(err);
       }
     }
 
-    setUploadProgress(2);
+    // 2. Chunked Upload to Hardened Server Vault (all episode media + fallback for free media)
+    updateProgressUi(2, 'সুরক্ষিত সার্ভারে আপলোড শুরু হচ্ছে...');
     const initRes = await fetch('/api/admin/upload-media/init', {
       method: 'POST',
       headers: {
@@ -1715,6 +1801,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     const uploadId: string = initData.uploadId;
     const chunkSize: number = Number(initData.chunkSize) || 4 * 1024 * 1024;
     let offset = 0;
+    const serverMaxPct = accessTier === 'premium' && canUseClientFirebaseStorage ? 70 : 95;
 
     while (offset < file.size) {
       const end = Math.min(file.size, offset + chunkSize);
@@ -1732,9 +1819,14 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         throw new Error(chunkErr.error || `Chunk upload failed (${chunkRes.status})`);
       }
       offset = end;
-      setUploadProgress(Math.min(95, Math.max(5, Math.round((offset / Math.max(1, file.size)) * 95))));
+      const pct = Math.max(
+        5,
+        Math.round((offset / Math.max(1, file.size)) * serverMaxPct),
+      );
+      updateProgressUi(pct, 'সুরক্ষিত সার্ভারে ফাইল পাঠানো হচ্ছে...');
     }
 
+    updateProgressUi(serverMaxPct, 'ফাইল যাচাই ও সংরক্ষণ হচ্ছে...');
     const completeRes = await fetch(`/api/admin/upload-media/complete/${encodeURIComponent(uploadId)}`, {
       method: 'POST',
       headers: {
@@ -1745,11 +1837,44 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     if (!completeRes.ok || !completeData.url) {
       throw new Error(completeData.error || `Upload finalization failed (${completeRes.status})`);
     }
-    setUploadProgress(100);
     if (completeData.previewUrl) {
       setPreviewUrls((prev) => ({ ...prev, [completeData.url]: completeData.previewUrl }));
     }
-    return { url: completeData.url as string, viaCloudBucket: false };
+
+    // 3. For episodes (premium vault): ALSO upload directly from authenticated Admin session
+    //    into Firebase Storage /stories/premium/{folder}/{fileName} (private read: Owner/Admin only).
+    let cloudStoragePath: string | undefined;
+    let viaCloudBucket = false;
+    if (accessTier === 'premium' && canUseClientFirebaseStorage) {
+      try {
+        updateProgressUi(72, 'Firebase Storage-এ পর্ব সিঙ্ক হচ্ছে...');
+        const fbRes = await uploadMediaFileToFirebaseStorage(
+          file,
+          folder,
+          (pct) =>
+            updateProgressUi(
+              72 + Math.round((pct / 100) * 28),
+              'Firebase Storage-এ পর্ব সিঙ্ক হচ্ছে...',
+            ),
+          'premium',
+          typeof completeData.fileName === 'string' ? completeData.fileName : undefined,
+        );
+        cloudStoragePath = fbRes.storagePath;
+        viaCloudBucket = true;
+      } catch (err) {
+        firebaseWarning = formatFirebaseStorageFailure(err);
+      }
+    } else if (accessTier === 'premium' && !canUseClientFirebaseStorage) {
+      firebaseWarning = 'Firebase Storage সিঙ্কের জন্য Google অ্যাডমিন সাইন-ইন প্রয়োজন';
+    }
+
+    updateProgressUi(100, 'আপলোড সম্পন্ন!');
+    return {
+      url: completeData.url as string,
+      storagePath: cloudStoragePath,
+      viaCloudBucket,
+      firebaseWarning,
+    };
   };
 
   // Upload Audio File
@@ -1763,38 +1888,70 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       setStatusBanner('অডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
-    // Security: all full episode audio uploads go to protected backend streaming vault (even for free/preview episodes)
+    // Security: all full episode audio uploads go to protected backend streaming vault + private Firebase Storage path
     const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
+    const targetKey = target === 'trailer' ? 'trailer-audio' : `ep-${target}-audio`;
+    const targetLabel = target === 'trailer' ? 'ফ্রি ট্রেলার অডিও' : `পর্ব #${target + 1} অডিও`;
+
     setBusy(true);
-    setStatusBanner(`অডিও ফাইল "${file.name}" আপলোড হচ্ছে...`);
+    setUploadTargetNotes((prev) => {
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
+    setStatusBanner(`${targetLabel} ("${file.name}") আপলোড হচ্ছে...`);
 
     try {
-      const { url, viaCloudBucket } = await uploadMediaWithFirebaseFallback(
-        file,
-        'audio',
-        'audio',
-        accessTier,
-      );
+      const { url, storagePath, viaCloudBucket, firebaseWarning } =
+        await uploadMediaWithFirebaseFallback(
+          file,
+          'audio',
+          'audio',
+          accessTier,
+          targetKey,
+          targetLabel,
+        );
       if (target === 'trailer') {
         setTrailerAudioUrl(url);
       } else {
         setEpisodes((prev) =>
-          prev.map((ep, idx) => (idx === target ? { ...ep, audioUrl: url } : ep)),
+          prev.map((ep, idx) =>
+            idx === target
+              ? {
+                  ...ep,
+                  audioUrl: url,
+                  ...(storagePath ? { storagePath } : {}),
+                }
+              : ep,
+          ),
         );
       }
-      setStatusBanner(
-        viaCloudBucket
-          ? `অডিও ফাইল "${file.name}" Firebase Storage বাকেটে সফলভাবে আপলোড হয়েছে!`
-          : accessTier === 'premium'
-            ? `প্রিমিয়াম অডিও ফাইল "${file.name}" সুরক্ষিত সার্ভার স্টোরেজে সংরক্ষিত হয়েছে!`
-            : `অডিও ফাইল "${file.name}" সার্ভার স্টোরেজে সফলভাবে যুক্ত হয়েছে!`,
-      );
+
+      const noteText = viaCloudBucket
+        ? accessTier === 'premium'
+          ? `✓ "${file.name}" সুরক্ষিত ভল্ট ও Firebase Storage-এ আপলোড হয়েছে!`
+          : `✓ "${file.name}" Firebase Storage বাকেটে আপলোড হয়েছে!`
+        : firebaseWarning
+          ? `✓ "${file.name}" সার্ভারে আপলোড হয়েছে (সতর্কতা: ${firebaseWarning})`
+          : `✓ "${file.name}" সার্ভারে আপলোড হয়েছে!`;
+
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: true, warning: firebaseWarning, text: noteText },
+      }));
+      setStatusBanner(noteText);
     } catch (err) {
       const reason = err instanceof Error ? err.message : '';
-      setStatusBanner(reason ? `অডিও আপলোড ব্যর্থ: ${reason}` : 'অডিও ফাইল আপলোড করতে সমস্যা হয়েছে।');
+      const errText = reason ? `অডিও আপলোড ব্যর্থ: ${reason}` : 'অডিও ফাইল আপলোড করতে সমস্যা হয়েছে।';
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: false, warning: errText, text: errText },
+      }));
+      setStatusBanner(errText);
     } finally {
       inputEl.value = '';
       setUploadProgress(null);
+      setActiveUpload(null);
       setBusy(false);
     }
   };
@@ -1810,23 +1967,48 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       setStatusBanner('থাম্বনেল বা পোস্টার আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
+    const targetKey = 'artwork';
+    const targetLabel = 'কভার থাম্বনেল ছবি';
     setBusy(true);
+    setUploadTargetNotes((prev) => {
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
     setStatusBanner(`পোস্টার "${file.name}" আপলোড হচ্ছে...`);
 
     try {
-      const { url, viaCloudBucket } = await uploadMediaWithFirebaseFallback(file, 'artwork', 'image', 'free');
-      setCustomArtworkUrl(url);
-      setStatusBanner(
-        viaCloudBucket
-          ? 'কাস্টম পোস্টার Firebase Storage বাকেটে আপলোড সম্পন্ন হয়েছে!'
-          : 'কাস্টম পোস্টার সার্ভার স্টোরেজে আপলোড সম্পন্ন হয়েছে!',
+      const { url, viaCloudBucket, firebaseWarning } = await uploadMediaWithFirebaseFallback(
+        file,
+        'artwork',
+        'image',
+        'free',
+        targetKey,
+        targetLabel,
       );
+      setCustomArtworkUrl(url);
+      const noteText = viaCloudBucket
+        ? `✓ পোস্টার "${file.name}" Firebase Storage বাকেটে আপলোড হয়েছে!`
+        : firebaseWarning
+          ? `✓ পোস্টার "${file.name}" সার্ভারে আপলোড হয়েছে (সতর্কতা: ${firebaseWarning})`
+          : `✓ পোস্টার "${file.name}" সার্ভার স্টোরেজে আপলোড হয়েছে!`;
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: true, warning: firebaseWarning, text: noteText },
+      }));
+      setStatusBanner(noteText);
     } catch (err) {
       const reason = err instanceof Error ? err.message : '';
-      setStatusBanner(reason ? `ছবি আপলোড ব্যর্থ: ${reason}` : 'ছবি আপলোড করতে সমস্যা হয়েছে।');
+      const errText = reason ? `ছবি আপলোড ব্যর্থ: ${reason}` : 'ছবি আপলোড করতে সমস্যা হয়েছে।';
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: false, warning: errText, text: errText },
+      }));
+      setStatusBanner(errText);
     } finally {
       inputEl.value = '';
       setUploadProgress(null);
+      setActiveUpload(null);
       setBusy(false);
     }
   };
@@ -1842,40 +2024,70 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       setStatusBanner('ভিডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
-    // Security: all full episode video uploads go to protected backend streaming vault (even for free/preview episodes)
+    // Security: all full episode video uploads go to protected backend streaming vault + private Firebase Storage path
     const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
+    const targetKey = target === 'trailer' ? 'trailer-video' : `ep-${target}-video`;
+    const targetLabel = target === 'trailer' ? 'ফ্রি ট্রেলার ভিডিও' : `পর্ব #${target + 1} ভিডিও`;
+
     setBusy(true);
-    setStatusBanner(`ভিডিও ফাইল "${file.name}" আপলোড হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন।`);
+    setUploadTargetNotes((prev) => {
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
+    setStatusBanner(`${targetLabel} ("${file.name}") আপলোড হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন।`);
 
     try {
-      const { url, viaCloudBucket } = await uploadMediaWithFirebaseFallback(
-        file,
-        'video',
-        'video',
-        accessTier,
-      );
+      const { url, storagePath, viaCloudBucket, firebaseWarning } =
+        await uploadMediaWithFirebaseFallback(
+          file,
+          'video',
+          'video',
+          accessTier,
+          targetKey,
+          targetLabel,
+        );
       if (target === 'trailer') {
         setTrailerVideoUrl(url);
       } else {
         setEpisodes((prev) =>
           prev.map((ep, idx) =>
-            idx === target ? { ...ep, videoUrl: url, mediaType: 'video' } : ep,
+            idx === target
+              ? {
+                  ...ep,
+                  videoUrl: url,
+                  mediaType: 'video',
+                  ...(storagePath ? { storagePath } : {}),
+                }
+              : ep,
           ),
         );
       }
-      setStatusBanner(
-        viaCloudBucket
-          ? `ভিডিও ফাইল "${file.name}" Firebase Storage বাকেটে সফলভাবে আপলোড হয়েছে!`
-          : accessTier === 'premium'
-            ? `প্রিমিয়াম ভিডিও ফাইল "${file.name}" সুরক্ষিত সার্ভার স্টোরেজে সংরক্ষিত হয়েছে!`
-            : `ভিডিও ফাইল "${file.name}" সার্ভার স্টোরেজে সফলভাবে যুক্ত হয়েছে!`,
-      );
+      const noteText = viaCloudBucket
+        ? accessTier === 'premium'
+          ? `✓ "${file.name}" সুরক্ষিত ভল্ট ও Firebase Storage-এ আপলোড হয়েছে!`
+          : `✓ "${file.name}" Firebase Storage বাকেটে আপলোড হয়েছে!`
+        : firebaseWarning
+          ? `✓ "${file.name}" সার্ভারে আপলোড হয়েছে (সতর্কতা: ${firebaseWarning})`
+          : `✓ "${file.name}" সার্ভারে আপলোড হয়েছে!`;
+
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: true, warning: firebaseWarning, text: noteText },
+      }));
+      setStatusBanner(noteText);
     } catch (err) {
       const reason = err instanceof Error ? err.message : '';
-      setStatusBanner(reason ? `ভিডিও আপলোড ব্যর্থ: ${reason}` : 'ভিডিও আপলোডে সমস্যা হয়েছে।');
+      const errText = reason ? `ভিডিও আপলোড ব্যর্থ: ${reason}` : 'ভিডিও আপলোডে সমস্যা হয়েছে।';
+      setUploadTargetNotes((prev) => ({
+        ...prev,
+        [targetKey]: { ok: false, warning: errText, text: errText },
+      }));
+      setStatusBanner(errText);
     } finally {
       inputEl.value = '';
       setUploadProgress(null);
+      setActiveUpload(null);
       setBusy(false);
     }
   };
@@ -2509,6 +2721,28 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       {effectiveTab === 'create_edit' && hasPermission('manage_stories') && (
         <form ref={storyFormRef} onSubmit={handleSaveStory} className="space-y-6">
           <div className="p-6 rounded-2xl bg-gradient-to-b from-[#16131A] via-[#100D14] to-[#09080B] border border-white/[0.08] shadow-xl space-y-6">
+            {activeUpload && (
+              <div className="sticky top-3 z-30 p-3.5 rounded-xl bg-[#181016]/95 backdrop-blur-md border border-red-500/50 shadow-2xl shadow-red-950/50 space-y-2">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="h-4 w-4 text-[#EF4444] animate-spin shrink-0" />
+                    <span className="font-bold text-[#F5F2EB] shrink-0">{activeUpload.label}:</span>
+                    <span className="text-[#D5CCC3] truncate font-mono">{activeUpload.fileName}</span>
+                  </div>
+                  <span className="font-mono-num font-bold text-red-300 shrink-0">
+                    {activeUpload.progress}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-amber-400 transition-all duration-200"
+                    style={{ width: `${Math.max(4, activeUpload.progress)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-amber-200/90">{activeUpload.phase}</p>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2928,19 +3162,68 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
             {/* Artwork Cover Section */}
             <div className="space-y-3 p-4 rounded-xl bg-white/[0.02] border border-white/[0.06]">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <label className="block text-xs font-semibold text-[#F5F2EB]">কভার পোস্টার / আর্টওয়ার্ক</label>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-[#F5F2EB] cursor-pointer">
-                  <Upload className="h-3.5 w-3.5 text-red-400" />
-                  <span>নিজের ছবি আপলোড করুন</span>
+                <label
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium ${
+                    activeUpload
+                      ? 'bg-white/[0.03] border-white/[0.06] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                      : 'bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-[#F5F2EB] cursor-pointer'
+                  }`}
+                >
+                  {activeUpload?.target === 'artwork' ? (
+                    <Loader2 className="h-3.5 w-3.5 text-red-400 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5 text-red-400" />
+                  )}
+                  <span>
+                    {activeUpload?.target === 'artwork'
+                      ? `আপলোড হচ্ছে (${activeUpload.progress}%)`
+                      : 'নিজের ছবি আপলোড করুন'}
+                  </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={Boolean(activeUpload)}
                     onChange={handleArtworkFileUpload}
                     className="hidden"
                   />
                 </label>
               </div>
+
+              {activeUpload?.target === 'artwork' && (
+                <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/35 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-red-200">
+                    <span className="truncate">{activeUpload.phase} ({activeUpload.fileName})</span>
+                    <span className="font-mono-num font-bold shrink-0">{activeUpload.progress}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-black/50 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#EF4444] to-amber-400 transition-all duration-200"
+                      style={{ width: `${Math.max(4, activeUpload.progress)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {uploadTargetNotes.artwork && activeUpload?.target !== 'artwork' && (
+                <div
+                  className={`px-3 py-2 rounded-lg text-[11px] flex items-center gap-1.5 border ${
+                    uploadTargetNotes.artwork.ok
+                      ? uploadTargetNotes.artwork.warning
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-red-500/15 border-red-500/35 text-red-200'
+                  }`}
+                >
+                  {uploadTargetNotes.artwork.warning ? (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>{uploadTargetNotes.artwork.text}</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
                 <select
@@ -2998,24 +3281,54 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Video Upload for Trailer */}
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-xs font-semibold text-red-300 cursor-pointer">
-                    <Video className="h-3.5 w-3.5 text-red-400" />
-                    <span>ভিডিও ফাইল আপলোড (.mp4 / .webm)</span>
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                      activeUpload
+                        ? 'bg-white/[0.03] border-white/[0.06] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                        : 'bg-red-500/20 hover:bg-red-500/30 border-red-500/40 text-red-300 cursor-pointer'
+                    }`}
+                  >
+                    {activeUpload?.target === 'trailer-video' ? (
+                      <Loader2 className="h-3.5 w-3.5 text-red-400 animate-spin" />
+                    ) : (
+                      <Video className="h-3.5 w-3.5 text-red-400" />
+                    )}
+                    <span>
+                      {activeUpload?.target === 'trailer-video'
+                        ? `আপলোড হচ্ছে (${activeUpload.progress}%)`
+                        : 'ভিডিও ফাইল আপলোড (.mp4 / .webm)'}
+                    </span>
                     <input
                       type="file"
                       accept="video/mp4,video/webm,video/quicktime,video/*"
+                      disabled={Boolean(activeUpload)}
                       onChange={(e) => handleVideoFileUpload(e, 'trailer')}
                       className="hidden"
                     />
                   </label>
 
                   {/* Audio Upload for Trailer */}
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-[#F5F2EB] cursor-pointer">
-                    <Upload className="h-3.5 w-3.5 text-red-400" />
-                    <span>অডিও (.mp3)</span>
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                      activeUpload
+                        ? 'bg-white/[0.03] border-white/[0.06] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                        : 'bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-[#F5F2EB] cursor-pointer'
+                    }`}
+                  >
+                    {activeUpload?.target === 'trailer-audio' ? (
+                      <Loader2 className="h-3.5 w-3.5 text-red-400 animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5 text-red-400" />
+                    )}
+                    <span>
+                      {activeUpload?.target === 'trailer-audio'
+                        ? `আপলোড (${activeUpload.progress}%)`
+                        : 'অডিও (.mp3)'}
+                    </span>
                     <input
                       type="file"
                       accept="audio/*"
+                      disabled={Boolean(activeUpload)}
                       onChange={(e) => handleAudioFileUpload(e, 'trailer')}
                       className="hidden"
                     />
@@ -3043,6 +3356,45 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {(activeUpload?.target === 'trailer-video' || activeUpload?.target === 'trailer-audio') && (
+                <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/35 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-red-200">
+                    <span className="truncate">{activeUpload.phase} ({activeUpload.fileName})</span>
+                    <span className="font-mono-num font-bold shrink-0">{activeUpload.progress}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-black/50 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#EF4444] to-amber-400 transition-all duration-200"
+                      style={{ width: `${Math.max(4, activeUpload.progress)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(uploadTargetNotes['trailer-video'] || uploadTargetNotes['trailer-audio']) &&
+                activeUpload?.target !== 'trailer-video' &&
+                activeUpload?.target !== 'trailer-audio' && (() => {
+                  const note = uploadTargetNotes['trailer-video'] || uploadTargetNotes['trailer-audio'];
+                  return (
+                    <div
+                      className={`px-3 py-2 rounded-lg text-[11px] flex items-center gap-1.5 border ${
+                        note.ok
+                          ? note.warning
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                          : 'bg-red-500/15 border-red-500/35 text-red-200'
+                      }`}
+                    >
+                      {note.warning ? (
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{note.text}</span>
+                    </div>
+                  );
+                })()}
 
               {/* Direct Video URL Input for Trailer */}
               <div className="space-y-1">
@@ -3249,24 +3601,45 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                       <div className="sm:col-span-3 flex items-center gap-1.5 justify-end">
                         {/* Video upload button for episode */}
                         <label
-                          className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-xs text-red-400 border border-red-500/20 cursor-pointer"
+                          className={`p-1.5 rounded-lg text-xs border ${
+                            activeUpload
+                              ? 'bg-white/[0.03] text-[#8C847C] border-white/[0.06] cursor-not-allowed pointer-events-none'
+                              : 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border-red-500/20 cursor-pointer'
+                          }`}
                           title="পর্বের ভিডিও ফাইল আপলোড (.mp4 / .webm)"
                         >
-                          <Video className="h-4 w-4" />
+                          {activeUpload?.target === `ep-${idx}-video` ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Video className="h-4 w-4" />
+                          )}
                           <input
                             type="file"
                             accept="video/mp4,video/webm,video/quicktime,video/*"
+                            disabled={Boolean(activeUpload)}
                             onChange={(e) => handleVideoFileUpload(e, idx)}
                             className="hidden"
                           />
                         </label>
 
                         {/* Audio file upload for episode */}
-                        <label className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs text-red-400 cursor-pointer" title="অডিও ফাইল আপলোড">
-                          <Upload className="h-4 w-4" />
+                        <label
+                          className={`p-1.5 rounded-lg text-xs ${
+                            activeUpload
+                              ? 'bg-white/[0.03] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                              : 'bg-white/[0.04] hover:bg-white/[0.08] text-red-400 cursor-pointer'
+                          }`}
+                          title="অডিও ফাইল আপলোড"
+                        >
+                          {activeUpload?.target === `ep-${idx}-audio` ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Upload className="h-4 w-4" />
+                          )}
                           <input
                             type="file"
                             accept="audio/*"
+                            disabled={Boolean(activeUpload)}
                             onChange={(e) => handleAudioFileUpload(e, idx)}
                             className="hidden"
                           />
@@ -3319,12 +3692,27 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           }
                           className="w-full h-8 px-2.5 rounded-lg bg-[#09080B] border border-white/[0.08] text-xs font-mono text-red-300 focus:outline-none focus:border-[#EF4444]"
                         />
-                        <label className="px-3 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/50 border border-red-500/40 text-[11px] font-semibold text-red-200 shrink-0 cursor-pointer flex items-center gap-1">
-                          <Upload className="h-3 w-3" />
-                          <span>আপলোড (.mp4)</span>
+                        <label
+                          className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold shrink-0 flex items-center gap-1 ${
+                            activeUpload
+                              ? 'bg-white/[0.03] border-white/[0.06] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                              : 'bg-red-600/30 hover:bg-red-600/50 border-red-500/40 text-red-200 cursor-pointer'
+                          }`}
+                        >
+                          {activeUpload?.target === `ep-${idx}-video` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Upload className="h-3 w-3" />
+                          )}
+                          <span>
+                            {activeUpload?.target === `ep-${idx}-video`
+                              ? `${activeUpload.progress}%`
+                              : 'আপলোড (.mp4)'}
+                          </span>
                           <input
                             type="file"
                             accept="video/mp4,video/webm,video/quicktime,video/*"
+                            disabled={Boolean(activeUpload)}
                             onChange={(e) => handleVideoFileUpload(e, idx)}
                             className="hidden"
                           />
@@ -3352,18 +3740,91 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           }
                           className="w-full h-8 px-2.5 rounded-lg bg-[#09080B] border border-white/[0.08] text-xs font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
                         />
-                        <label className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] font-semibold text-[#F5F2EB] shrink-0 cursor-pointer flex items-center gap-1">
-                          <Upload className="h-3 w-3" />
-                          <span>আপলোড (.mp3)</span>
+                        <label
+                          className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold shrink-0 flex items-center gap-1 ${
+                            activeUpload
+                              ? 'bg-white/[0.03] border-white/[0.06] text-[#8C847C] cursor-not-allowed pointer-events-none'
+                              : 'bg-white/[0.06] hover:bg-white/[0.1] border-white/[0.08] text-[#F5F2EB] cursor-pointer'
+                          }`}
+                        >
+                          {activeUpload?.target === `ep-${idx}-audio` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Upload className="h-3 w-3" />
+                          )}
+                          <span>
+                            {activeUpload?.target === `ep-${idx}-audio`
+                              ? `${activeUpload.progress}%`
+                              : 'আপলোড (.mp3)'}
+                          </span>
                           <input
                             type="file"
                             accept="audio/*"
+                            disabled={Boolean(activeUpload)}
                             onChange={(e) => handleAudioFileUpload(e, idx)}
                             className="hidden"
                           />
                         </label>
                       </div>
                     </div>
+
+                    {(activeUpload?.target === `ep-${idx}-audio` ||
+                      activeUpload?.target === `ep-${idx}-video`) && (
+                      <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/35 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-red-200">
+                          <span className="truncate flex items-center gap-1.5">
+                            <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                            <span>{activeUpload.phase} ({activeUpload.fileName})</span>
+                          </span>
+                          <span className="font-mono-num font-bold shrink-0">{activeUpload.progress}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-black/50 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#EF4444] to-amber-400 transition-all duration-200"
+                            style={{ width: `${Math.max(4, activeUpload.progress)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {(() => {
+                      const epNote =
+                        uploadTargetNotes[`ep-${idx}-video`] || uploadTargetNotes[`ep-${idx}-audio`];
+                      const isUploadingThisEp =
+                        activeUpload?.target === `ep-${idx}-audio` ||
+                        activeUpload?.target === `ep-${idx}-video`;
+                      if (epNote && !isUploadingThisEp) {
+                        return (
+                          <div
+                            className={`px-3 py-1.5 rounded-lg text-[11px] flex items-center gap-1.5 border ${
+                              epNote.ok
+                                ? epNote.warning
+                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                : 'bg-red-500/15 border-red-500/35 text-red-200'
+                            }`}
+                          >
+                            {epNote.warning ? (
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>{epNote.text}</span>
+                          </div>
+                        );
+                      }
+                      if (ep.storagePath) {
+                        return (
+                          <div className="px-2.5 py-1 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300 flex items-center gap-1.5">
+                            <Cloud className="h-3 w-3 shrink-0" />
+                            <span className="truncate font-mono">
+                              Firebase Storage-এ সংরক্ষিত: {ep.storagePath}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
 
                     {/* Previews */}
                     {ep.videoUrl && (
@@ -3403,6 +3864,22 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
               </div>
             </div>
 
+            {statusBanner && (
+              <div className="px-4 py-3 rounded-xl bg-red-500/15 border border-red-500/30 text-xs text-red-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-[#EF4444] shrink-0" />
+                  <span>{statusBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStatusBanner(null)}
+                  className="text-red-400 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row items-stretch gap-3 pt-2">
               <button
                 type="button"
@@ -3411,7 +3888,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 className="sm:w-1/3 py-4 px-5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 font-bold text-sm transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 <FileText className="h-4 w-4 text-amber-300" />
-                <span>{busy ? 'সেভ হচ্ছে...' : 'ড্রাফট হিসেবে সেভ করুন'}</span>
+                <span>{busy ? 'অপেক্ষা করুন...' : 'ড্রাফট হিসেবে সেভ করুন'}</span>
               </button>
 
               <button

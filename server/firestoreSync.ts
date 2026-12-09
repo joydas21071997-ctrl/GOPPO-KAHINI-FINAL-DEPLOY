@@ -289,9 +289,9 @@ async function commitDocWithRequestTime(
 export async function syncStoryToFirestoreRest(
   story: StoryItem,
   bearerToken?: string,
-): Promise<void> {
+): Promise<boolean> {
   const docId = story.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  await commitDocWithRequestTime(
+  return commitDocWithRequestTime(
     `stories/${docId}`,
     {
       ...story,

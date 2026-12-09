@@ -2590,8 +2590,8 @@ Respond with strictly valid JSON in this exact structure:
       writer: (body.writer?.trim() || 'Goppo Kahini Studio').slice(0, 120),
       narrator: (body.narrator?.trim() || 'Goppo Kahini Ensemble').slice(0, 120),
       genre: body.genre.trim().slice(0, 100),
-      coverArt: (body.coverArt?.trim() || (body.language === 'hi' ? 'hi_cover_haveli' : 'bn_cover_salbon')).slice(0, 500),
-      heroArt: (body.heroArt?.trim() || body.coverArt?.trim() || (body.language === 'hi' ? 'hi_hero_ghat' : 'bn_hero_zamindar')).slice(0, 500),
+      coverArt: (body.coverArt?.trim() || (body.language === 'hi' ? 'hi_cover_haveli' : 'bn_cover_salbon')).slice(0, 1000),
+      heroArt: (body.heroArt?.trim() || body.coverArt?.trim() || (body.language === 'hi' ? 'hi_hero_ghat' : 'bn_hero_zamindar')).slice(0, 1000),
       mediaType:
         body.mediaType ||
         (body.category === 'animation' || body.category === 'films' ? 'video' : 'audio'),
@@ -2599,8 +2599,8 @@ Respond with strictly valid JSON in this exact structure:
       trailerDurationLabel: (body.trailerDurationLabel || '00:45').slice(0, 20),
       trailerDurationSeconds: Math.min(36000, Math.max(0, Number(body.trailerDurationSeconds) || 40)),
       trailerAudioKey: `${id}_trailer`.slice(0, 140),
-      trailerAudioUrl: stripMediaTokenQuery(body.trailerAudioUrl),
-      trailerVideoUrl: stripMediaTokenQuery(body.trailerVideoUrl),
+      trailerAudioUrl: stripMediaTokenQuery(body.trailerAudioUrl)?.slice(0, 1000),
+      trailerVideoUrl: stripMediaTokenQuery(body.trailerVideoUrl)?.slice(0, 1000),
       totalDurationLabel: (body.totalDurationLabel || '20m').slice(0, 30),
       ticketPriceInr: clampedPrice,
       accessPolicy,
@@ -2615,8 +2615,11 @@ Respond with strictly valid JSON in this exact structure:
               durationLabel: (ep.durationLabel || '14:00').slice(0, 20),
               durationSeconds: Math.min(86400, Math.max(1, Number(ep.durationSeconds) || 75)),
               audioKey: (ep.audioKey || `${id}_ep_${index + 1}`).slice(0, 140),
-              audioUrl: stripMediaTokenQuery(ep.audioUrl),
-              videoUrl: stripMediaTokenQuery(ep.videoUrl),
+              audioUrl: stripMediaTokenQuery(ep.audioUrl)?.slice(0, 1000),
+              videoUrl: stripMediaTokenQuery(ep.videoUrl)?.slice(0, 1000),
+              ...(typeof ep.storagePath === 'string' && ep.storagePath.trim()
+                ? { storagePath: ep.storagePath.trim().slice(0, 500) }
+                : {}),
               mediaType:
                 ep.mediaType ||
                 (body.category === 'animation' || body.category === 'films' ? 'video' : 'audio'),
@@ -2656,8 +2659,13 @@ Respond with strictly valid JSON in this exact structure:
     }
     state.stories = sortStoriesNewestFirst(state.stories);
     saveState();
-    void syncStoryToFirestoreRest(newStory, extractBearerToken(req));
-    res.json({ stories: sanitizeStoriesForViewer(state.stories, user), categories: computeCategories() });
+    const firestoreSynced = await syncStoryToFirestoreRest(newStory, extractBearerToken(req));
+    res.json({
+      savedStoryId: id,
+      firestoreSynced,
+      stories: sanitizeStoriesForViewer(state.stories, user),
+      categories: computeCategories(),
+    });
   });
 
   // Bulk delete stories (Owner/Admin for published stories; manage_stories for drafts)

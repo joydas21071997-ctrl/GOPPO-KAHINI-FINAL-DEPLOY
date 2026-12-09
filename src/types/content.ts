@@ -24,6 +24,7 @@ export interface Episode {
   synopsis: string;
   audioUrl?: string;
   videoUrl?: string;
+  storagePath?: string;
   mediaType?: 'audio' | 'video';
   isFree?: boolean;
 }

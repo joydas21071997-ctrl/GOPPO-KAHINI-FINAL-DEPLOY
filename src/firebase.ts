@@ -288,6 +288,8 @@ function inferStorageContentType(
       return 'audio/ogg';
     case 'm4a':
       return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
     case 'webm':
       return folder === 'audio' ? 'audio/webm' : 'video/webm';
     case 'mp4':
@@ -306,22 +308,30 @@ export async function uploadMediaFileToFirebaseStorage(
   folder: 'audio' | 'video' | 'artwork',
   onProgress?: (pct: number) => void,
   accessTier: 'free' | 'premium' = 'free',
+  preferredFileName?: string,
 ): Promise<{ url: string; storagePath: string }> {
-  if (accessTier === 'premium') {
-    throw new Error('PREMIUM_MEDIA_REQUIRES_BACKEND_STREAMING');
-  }
   if (!storage || !isFirebaseStorageConfigured) {
     throw new Error('FIREBASE_STORAGE_NOT_CONFIGURED');
   }
 
-  const extMatch = /\.([a-zA-Z0-9]+)$/.exec(file.name);
+  const resolvedTier: 'free' | 'premium' = folder === 'artwork' ? 'free' : accessTier;
+  const extMatch = /\.([a-zA-Z0-9]+)$/.exec(preferredFileName || file.name);
   const ext = extMatch ? extMatch[1].toLowerCase() : folder === 'video' ? 'mp4' : folder === 'artwork' ? 'jpg' : 'mp3';
-  const baseName = file.name
-    .replace(/\.[^.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 60) || 'media';
-  const rand = Math.random().toString(36).slice(2, 8);
-  const storagePath = `stories/free/${folder}/${baseName}_${Date.now()}_${rand}.${ext}`;
+  const cleanPreferred = preferredFileName
+    ? preferredFileName.replace(/[^a-zA-Z0-9_.-]/g, '_')
+    : '';
+  const safeFileName =
+    cleanPreferred && cleanPreferred.includes('.')
+      ? cleanPreferred
+      : `${resolvedTier === 'premium' ? 'prem_' : ''}${
+          file.name
+            .replace(/\.[^.]+$/, '')
+            .replace(/[^a-zA-Z0-9_-]/g, '_')
+            .replace(/^_+/, '')
+            .slice(0, 60) || 'media'
+        }_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+  const storagePath = `stories/${resolvedTier}/${folder}/${safeFileName}`;
   const storageRef = ref(storage, storagePath);
   const normalizedMime = inferStorageContentType(file, folder, ext);
 
@@ -330,7 +340,7 @@ export async function uploadMediaFileToFirebaseStorage(
     let lastBytes = 0;
     const uploadTask = uploadBytesResumable(storageRef, file, {
       contentType: normalizedMime,
-      cacheControl: 'public, max-age=31536000',
+      cacheControl: resolvedTier === 'free' ? 'public, max-age=31536000' : 'private, no-store',
     });
 
     const stallTimer = window.setTimeout(() => {
@@ -366,6 +376,12 @@ export async function uploadMediaFileToFirebaseStorage(
         window.clearTimeout(stallTimer);
         if (settled) return;
         settled = true;
+        if (resolvedTier === 'premium') {
+          // Never call getDownloadURL() on premium media so capability tokens never leak;
+          // playback stays strictly gated behind server entitlement & signed streaming.
+          resolve({ url: '', storagePath });
+          return;
+        }
         try {
           const url = await getDownloadURL(uploadTask.snapshot.ref);
           resolve({ url, storagePath });
