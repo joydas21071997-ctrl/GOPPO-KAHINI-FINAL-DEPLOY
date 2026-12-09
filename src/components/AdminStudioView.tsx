@@ -37,6 +37,8 @@ import {
   Send,
   Eye,
   Bell,
+  FileText,
+  RotateCcw,
 } from 'lucide-react';
 import {
   sendPasswordResetEmail,
@@ -94,7 +96,42 @@ import type {
   UserProfile,
 } from '../types/content';
 import { createDefaultAdSettings, normalizeAdSettings } from '../utils/adConfig';
+import { INITIAL_STORIES } from '../../server/catalogSeed';
 import { ArtworkImage } from './ArtworkImage';
+
+const DEMO_STORY_IDS = new Set(INITIAL_STORIES.map((s) => s.id));
+const LOCAL_STORY_DRAFT_KEY = 'goppo_admin_story_draft_v1';
+
+interface LocalStoryDraftBackup {
+  savedAt: number;
+  language: Language;
+  category: ContentCategory;
+  mediaType: 'audio' | 'video';
+  title: string;
+  subtitle: string;
+  genre: string;
+  synopsis: string;
+  writer: string;
+  narrator: string;
+  coverArt: string;
+  customArtworkUrl: string | null;
+  duration: string;
+  price: number;
+  accessPolicy: AccessPolicy;
+  isFeaturedHero: boolean;
+  trailerAudioUrl: string;
+  trailerVideoUrl: string;
+  episodes: Array<{
+    id: string;
+    title: string;
+    durationLabel: string;
+    audioUrl?: string;
+    videoUrl?: string;
+    mediaType?: 'audio' | 'video';
+    isFree?: boolean;
+    synopsis: string;
+  }>;
+}
 
 const EDITOR_PERMISSION_LABELS: Array<{
   key: AdminPermission;
@@ -216,6 +253,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   // Filter state for catalog view
   const [filterLang, setFilterLang] = useState<'all' | 'bn' | 'hi'>('all');
   const [filterCategory, setFilterCategory] = useState<'all' | ContentCategory>('all');
+  const [filterPubStatus, setFilterPubStatus] = useState<'all' | 'published' | 'draft'>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
 
@@ -276,6 +314,19 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerIntervalRef = useRef<number | null>(null);
+  const storyFormRef = useRef<HTMLFormElement | null>(null);
+  const [pendingLocalDraft, setPendingLocalDraft] = useState<LocalStoryDraftBackup | null>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORY_DRAFT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as LocalStoryDraftBackup;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  });
+  const [localDraftSavedAt, setLocalDraftSavedAt] = useState<number | null>(null);
 
   // Platform & N Pass settings
   const [customNPassPrice, setCustomNPassPrice] = useState(nPassPriceInr);
@@ -300,6 +351,14 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   >([]);
   const [pushDispatchResult, setPushDispatchResult] = useState<string | null>(null);
 
+  const getFreshAuthToken = async (): Promise<string | null> => {
+    if (auth?.currentUser) {
+      const fresh = await auth.currentUser.getIdToken().catch(() => null);
+      if (fresh) return fresh;
+    }
+    return authToken;
+  };
+
   const resolveAdminPreviewUrl = (rawUrl?: string): string | undefined => {
     if (!rawUrl) return undefined;
     const clean = rawUrl.split('?')[0];
@@ -307,7 +366,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   };
 
   useEffect(() => {
-    if (!authToken) return;
+    if (!authToken && !auth?.currentUser) return;
     const urlsToAuthorize = [
       customArtworkUrl || '',
       trailerAudioUrl,
@@ -321,25 +380,29 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     if (missing.length === 0) return;
 
     let cancelled = false;
-    for (const cleanUrl of missing) {
-      const fileName = cleanUrl.slice('/api/uploads/'.length);
-      if (!fileName) continue;
-      void fetch('/api/media/authorize', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ fileName }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!cancelled && data?.streamUrl) {
-            setPreviewUrls((prev) => ({ ...prev, [cleanUrl]: data.streamUrl }));
-          }
+    void (async () => {
+      const activeToken = await getFreshAuthToken();
+      if (!activeToken || cancelled) return;
+      for (const cleanUrl of missing) {
+        const fileName = cleanUrl.slice('/api/uploads/'.length);
+        if (!fileName) continue;
+        void fetch('/api/media/authorize', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify({ fileName }),
         })
-        .catch(() => {});
-    }
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!cancelled && data?.streamUrl) {
+              setPreviewUrls((prev) => ({ ...prev, [cleanUrl]: data.streamUrl }));
+            }
+          })
+          .catch(() => {});
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -556,6 +619,11 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           storiesSnap.forEach((d) => loadedStories.push(d.data() as StoryItem));
           if (loadedStories.length > 0) {
             setStories(loadedStories);
+          } else {
+            const catsSnapCheck = await getDocs(collection(db, 'categories')).catch(() => null);
+            if (catsSnapCheck && !catsSnapCheck.empty) {
+              setStories([]);
+            }
           }
 
           const editorsSnap = await getDocs(collection(db, 'editors'));
@@ -1013,8 +1081,121 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setActiveTab('create_edit');
   };
 
+  const clearLocalStoryDraft = () => {
+    try {
+      localStorage.removeItem(LOCAL_STORY_DRAFT_KEY);
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+    setPendingLocalDraft(null);
+    setLocalDraftSavedAt(null);
+  };
+
+  const restoreLocalStoryDraft = () => {
+    if (!pendingLocalDraft) return;
+    setEditingId(null);
+    setFormLanguage(pendingLocalDraft.language || 'bn');
+    setFormCategory(pendingLocalDraft.category || 'audio');
+    setFormMediaType(pendingLocalDraft.mediaType || 'audio');
+    setFormTitle(pendingLocalDraft.title || '');
+    setFormSubtitle(pendingLocalDraft.subtitle || '');
+    setFormGenre(pendingLocalDraft.genre || '');
+    setFormSynopsis(pendingLocalDraft.synopsis || '');
+    setFormWriter(pendingLocalDraft.writer || '');
+    setFormNarrator(pendingLocalDraft.narrator || '');
+    setFormCoverArt(pendingLocalDraft.coverArt || 'bn_cover_salbon');
+    setCustomArtworkUrl(pendingLocalDraft.customArtworkUrl || null);
+    setFormDuration(pendingLocalDraft.duration || '25m');
+    setFormPrice(typeof pendingLocalDraft.price === 'number' ? pendingLocalDraft.price : 9);
+    setFormAccessPolicy(pendingLocalDraft.accessPolicy || 'both');
+    setFormPubStatus('draft');
+    setFormIsFeaturedHero(Boolean(pendingLocalDraft.isFeaturedHero));
+    setTrailerAudioUrl(pendingLocalDraft.trailerAudioUrl || '');
+    setTrailerVideoUrl(pendingLocalDraft.trailerVideoUrl || '');
+    if (Array.isArray(pendingLocalDraft.episodes) && pendingLocalDraft.episodes.length > 0) {
+      setEpisodes(pendingLocalDraft.episodes);
+    }
+    setPendingLocalDraft(null);
+    setStatusBanner('আগের অসম্পূর্ণ ড্রাফট সফলভাবে পুনরুদ্ধার করা হয়েছে। এখন কাজ চালিয়ে যেতে বা সেভ করতে পারেন।');
+  };
+
+  // Auto-backup unsaved new story fields to localStorage so unexpected interruptions never lose work
+  useEffect(() => {
+    if (editingId || pendingLocalDraft) return;
+    const hasMeaningfulInput = Boolean(
+      formTitle.trim() ||
+        formSubtitle.trim() ||
+        formGenre.trim() ||
+        formSynopsis.trim() ||
+        formWriter.trim() ||
+        formNarrator.trim() ||
+        trailerAudioUrl.trim() ||
+        trailerVideoUrl.trim() ||
+        customArtworkUrl ||
+        episodes.some((ep) => ep.audioUrl || ep.videoUrl || ep.synopsis.trim()),
+    );
+    if (!hasMeaningfulInput) return;
+
+    const timer = window.setTimeout(() => {
+      try {
+        const now = Date.now();
+        const payload: LocalStoryDraftBackup = {
+          savedAt: now,
+          language: formLanguage,
+          category: formCategory,
+          mediaType: formMediaType,
+          title: formTitle,
+          subtitle: formSubtitle,
+          genre: formGenre,
+          synopsis: formSynopsis,
+          writer: formWriter,
+          narrator: formNarrator,
+          coverArt: formCoverArt,
+          customArtworkUrl,
+          duration: formDuration,
+          price: formPrice,
+          accessPolicy: formAccessPolicy,
+          isFeaturedHero: formIsFeaturedHero,
+          trailerAudioUrl,
+          trailerVideoUrl,
+          episodes,
+        };
+        localStorage.setItem(LOCAL_STORY_DRAFT_KEY, JSON.stringify(payload));
+        setLocalDraftSavedAt(now);
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    editingId,
+    pendingLocalDraft,
+    formLanguage,
+    formCategory,
+    formMediaType,
+    formTitle,
+    formSubtitle,
+    formGenre,
+    formSynopsis,
+    formWriter,
+    formNarrator,
+    formCoverArt,
+    customArtworkUrl,
+    formDuration,
+    formPrice,
+    formAccessPolicy,
+    formIsFeaturedHero,
+    trailerAudioUrl,
+    trailerVideoUrl,
+    episodes,
+  ]);
+
   // Reset form to blank new story
-  const resetForm = () => {
+  const resetForm = (clearBackup = true) => {
+    if (clearBackup) {
+      clearLocalStoryDraft();
+    }
     setEditingId(null);
     setFormTitle('');
     setFormSubtitle('');
@@ -1146,13 +1327,39 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setStatusBanner('হিন্দি স্টোরি টেমপ্লেট সফলভাবে লোড করা হয়েছে!');
   };
 
-  // Save or update story
-  const handleSaveStory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authToken) {
-      setStatusBanner('এডমিন কি দিয়ে আগে আনলক করুন।');
+  // Save story as Draft or Published
+  const submitStoryWithStatus = async (targetStatus: PublicationStatus) => {
+    const activeToken =
+      (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null) ||
+      authToken;
+    if (!activeToken) {
+      setStatusBanner('সংরক্ষণ করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
+
+    const nowTimeLabel = new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
+    const effectiveTitle =
+      formTitle.trim() ||
+      (targetStatus === 'draft'
+        ? formLanguage === 'hi'
+          ? `अधूरी कहानी (ड्राफ्ट ${nowTimeLabel})`
+          : `অসম্পূর্ণ গল্প (ড্রাফট ${nowTimeLabel})`
+        : '');
+    const effectiveGenre =
+      formGenre.trim() ||
+      (targetStatus === 'draft' ? (formLanguage === 'hi' ? 'ड्राफ्ट' : 'ড্রাফট') : '');
+
+    if (!effectiveTitle || !effectiveGenre) {
+      setStatusBanner('প্রকাশ করার আগে গল্পের শিরোনাম এবং ধরন/ক্যাটাগরি লিখুন।');
+      return;
+    }
+
+    if (targetStatus === 'draft') {
+      if (!formTitle.trim()) setFormTitle(effectiveTitle);
+      if (!formGenre.trim()) setFormGenre(effectiveGenre);
+      setFormPubStatus('draft');
+    }
+
     setBusy(true);
 
     const parsedEpisodes = episodes.map((ep, idx) => ({
@@ -1176,22 +1383,22 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${activeToken}`,
         },
         body: JSON.stringify({
           id: editingId || undefined,
           language: formLanguage,
           category: formCategory,
           mediaType: formMediaType,
-          title: formTitle.trim(),
+          title: effectiveTitle,
           subtitle: formSubtitle.trim(),
-          genre: formGenre.trim(),
+          genre: effectiveGenre,
           synopsis: formSynopsis.trim(),
           writer: formWriter.trim() || 'Goppo Kahini Studio',
           narrator: formNarrator.trim() || 'Goppo Kahini Ensemble',
           coverArt: finalCoverArt,
           heroArt: finalCoverArt,
-          trailerTitle: formLanguage === 'hi' ? `ट्रेलर — ${formTitle.trim()}` : `ট্রেলার — ${formTitle.trim()}`,
+          trailerTitle: formLanguage === 'hi' ? `ट्रेलर — ${effectiveTitle}` : `ট্রেলার — ${effectiveTitle}`,
           trailerDurationLabel: '00:45',
           trailerDurationSeconds: 40,
           trailerAudioUrl: trailerAudioUrl.trim() || undefined,
@@ -1199,8 +1406,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           totalDurationLabel: formDuration.trim() || '20m',
           ticketPriceInr: formPrice,
           accessPolicy: formAccessPolicy,
-          publicationStatus: formPubStatus,
-          isFeaturedHero: formIsFeaturedHero,
+          publicationStatus: targetStatus,
+          isFeaturedHero: targetStatus === 'draft' ? false : formIsFeaturedHero,
           episodes: parsedEpisodes,
         }),
       });
@@ -1209,16 +1416,32 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         const data = await res.json();
         setStories(data.stories);
         onCatalogUpdated({ stories: data.stories, categories: data.categories });
-        const targetTitle = formTitle.trim();
         const savedStory = (data.stories as StoryItem[]).find((s) =>
-          editingId ? s.id === editingId : s.title === targetTitle && s.language === formLanguage,
+          editingId ? s.id === editingId : s.title === effectiveTitle && s.language === formLanguage,
         );
         if (savedStory) {
-          void syncStoryToFirestore(savedStory).catch(() => {});
+          void syncStoryToFirestore(savedStory).catch((err) => {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg.toLowerCase().includes('permission')) {
+              setStatusBanner(
+                'গল্পটি সার্ভারে সেভ হয়েছে, তবে Firestore-এ সিঙ্ক করতে পারমিশন ত্রুটি হয়েছে। অনুগ্রহ করে অ্যাডমিন অ্যাকাউন্টে Google দিয়ে সাইন ইন করে Firestore রুল যাচাই করুন।',
+              );
+            }
+          });
         }
-        setStatusBanner('গল্প সফলভাবে সংরক্ষিত ও Firebase/ক্যাটালগে যুক্ত হয়েছে!');
-        resetForm();
-        setActiveTab('catalog');
+        clearLocalStoryDraft();
+
+        if (targetStatus === 'draft') {
+          if (savedStory) {
+            setEditingId(savedStory.id);
+          }
+          setFormPubStatus('draft');
+          setStatusBanner('গল্পটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে! আপনার কাজ শেষে ক্যাটালগের "ড্রাফট" সেকশন থেকে আবার এডিট করে প্রকাশ করতে পারবেন।');
+        } else {
+          setStatusBanner('গল্প সফলভাবে সংরক্ষিত ও Firebase/ক্যাটালগে যুক্ত হয়েছে!');
+          resetForm();
+          setActiveTab('catalog');
+        }
       } else {
         const data = await res.json();
         setStatusBanner(data.error || 'সংরক্ষণ ব্যর্থ হয়েছে।');
@@ -1230,27 +1453,126 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     }
   };
 
-  // Delete story
+  // Form Enter submit respects current formPubStatus
+  const handleSaveStory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitStoryWithStatus(formPubStatus);
+  };
+
+  // Delete story (Server + Disk + Firestore + Frontend)
   const handleDeleteStory = async (storyId: string) => {
-    if (!authToken) return;
+    const activeToken =
+      (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null) ||
+      authToken;
+    if (!activeToken) {
+      setStatusBanner('গল্প মুছতে অনুগ্রহ করে পুনরায় অ্যাডমিন অ্যাকাউন্ট দিয়ে সাইন ইন করুন।');
+      return;
+    }
     if (!window.confirm('আপনি কি নিশ্চিত যে এই গল্পটি স্থায়ীভাবে মুছে ফেলতে চান?')) {
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/stories/${storyId}`, {
+      const res = await fetch(`/api/admin/stories/${encodeURIComponent(storyId)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: { Authorization: `Bearer ${activeToken}` },
       });
-      if (res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
         const data = await res.json();
-        setStories(data.stories);
-        onCatalogUpdated({ stories: data.stories, categories: data.categories });
-        void deleteStoryFromFirestore(storyId).catch(() => {});
-        setStatusBanner('গল্পটি সার্ভার ও Firestore থেকে মুছে ফেলা হয়েছে।');
+        if (res.ok) {
+          setStories(data.stories);
+          onCatalogUpdated({ stories: data.stories, categories: data.categories });
+          if (!data.firestoreDeleted) {
+            await deleteStoryFromFirestore(storyId).catch(() => {});
+          }
+          setStatusBanner('গল্পটি সার্ভার ও Firestore থেকে স্থায়ীভাবে মুছে ফেলা হয়েছে।');
+        } else {
+          setStatusBanner(data.error || 'গল্পটি মুছে ফেলা সম্ভব হয়নি।');
+        }
+      } else {
+        // Static hosting fallback: delete directly in Firestore
+        await deleteStoryFromFirestore(storyId);
+        const remaining = stories.filter((s) => s.id !== storyId);
+        setStories(remaining);
+        onCatalogUpdated({ stories: remaining, categories });
+        setStatusBanner('গল্পটি Firestore থেকে স্থায়ীভাবে মুছে ফেলা হয়েছে।');
       }
     } catch {
-      setStatusBanner('গল্প মুছে ফেলা সম্ভব হয়নি।');
+      try {
+        await deleteStoryFromFirestore(storyId);
+        const remaining = stories.filter((s) => s.id !== storyId);
+        setStories(remaining);
+        onCatalogUpdated({ stories: remaining, categories });
+        setStatusBanner('গল্পটি Firestore থেকে স্থায়ীভাবে মুছে ফেলা হয়েছে।');
+      } catch {
+        setStatusBanner('গল্প মুছে ফেলা সম্ভব হয়নি।');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Bulk delete all remaining seed/demo stories (Owner/Admin only)
+  const handleBulkDeleteDemoStories = async () => {
+    if (!isOwnerAdmin) return;
+    const demoTargets = stories.filter((s) => DEMO_STORY_IDS.has(s.id));
+    if (demoTargets.length === 0) return;
+    if (
+      !window.confirm(
+        `আপনি কি নিশ্চিত যে সব ${demoTargets.length}টি ডেমো গল্প স্থায়ীভাবে মুছে ফেলতে চান? এরপর থেকে এগুলো আর দেখা যাবে না।`,
+      )
+    ) {
+      return;
+    }
+    const activeToken =
+      (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null) ||
+      authToken;
+    if (!activeToken) {
+      setStatusBanner('পুনরায় অ্যাডমিন অ্যাকাউন্ট দিয়ে সাইন ইন করুন।');
+      return;
+    }
+
+    setBusy(true);
+    const demoIds = demoTargets.map((s) => s.id);
+    try {
+      const res = await fetch('/api/admin/stories/bulk-delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ storyIds: demoIds }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data = await res.json();
+        if (res.ok) {
+          setStories(data.stories);
+          onCatalogUpdated({ stories: data.stories, categories: data.categories });
+          if ((data.firestoreDeletedCount || 0) < demoIds.length) {
+            for (let i = 0; i < demoIds.length; i += 5) {
+              await Promise.all(
+                demoIds.slice(i, i + 5).map((sid) => deleteStoryFromFirestore(sid).catch(() => {})),
+              );
+            }
+          }
+          setStatusBanner(`সব ${demoIds.length}টি ডেমো গল্প স্থায়ীভাবে মুছে ফেলা হয়েছে!`);
+        } else {
+          setStatusBanner(data.error || 'ডেমো গল্পগুলো মুছতে সমস্যা হয়েছে।');
+        }
+      } else {
+        for (let i = 0; i < demoIds.length; i += 5) {
+          await Promise.all(demoIds.slice(i, i + 5).map((sid) => deleteStoryFromFirestore(sid)));
+        }
+        const idSet = new Set(demoIds);
+        const remaining = stories.filter((s) => !idSet.has(s.id));
+        setStories(remaining);
+        onCatalogUpdated({ stories: remaining, categories });
+        setStatusBanner(`সব ${demoIds.length}টি ডেমো গল্প Firestore থেকে মুছে ফেলা হয়েছে!`);
+      }
+    } catch {
+      setStatusBanner('ডেমো গল্পগুলো মুছতে নেটওয়ার্ক সমস্যা হয়েছে।');
     } finally {
       setBusy(false);
     }
@@ -1345,7 +1667,17 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     mediaType: 'audio' | 'video' | 'image',
     accessTier: 'free' | 'premium' = 'free',
   ): Promise<{ url: string; viaCloudBucket: boolean }> => {
-    if (accessTier === 'free' && isFirebaseStorageConfigured && auth?.currentUser) {
+    const activeToken = await getFreshAuthToken();
+    if (!activeToken) {
+      throw new Error('অ্যাডমিন সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় স্টুডিওতে সাইন ইন করুন।');
+    }
+
+    if (
+      accessTier === 'free' &&
+      isFirebaseStorageConfigured &&
+      auth?.currentUser &&
+      auth.currentUser.emailVerified
+    ) {
       try {
         setUploadProgress(5);
         const uploaded = await uploadMediaFileToFirebaseStorage(
@@ -1356,7 +1688,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         );
         return { url: uploaded.url, viaCloudBucket: true };
       } catch {
-        // Bucket may not exist or editor lacks Firebase Storage custom claim; seamlessly use hardened server upload
+        // Bucket may not exist, rules may differ, or CORS blocked; seamlessly use hardened server upload
       }
     }
 
@@ -1365,7 +1697,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+        Authorization: `Bearer ${activeToken}`,
       },
       body: JSON.stringify({
         fileName: file.name,
@@ -1375,9 +1707,9 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         accessTier,
       }),
     });
-    const initData = await initRes.json();
+    const initData = await initRes.json().catch(() => ({}));
     if (!initRes.ok || !initData.uploadId) {
-      throw new Error(initData.error || 'Upload initialization failed');
+      throw new Error(initData.error || `Upload initialization failed (${initRes.status})`);
     }
 
     const uploadId: string = initData.uploadId;
@@ -1391,13 +1723,13 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         method: 'PUT',
         headers: {
           'Content-Type': 'application/octet-stream',
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${activeToken}`,
         },
         body: slice,
       });
       if (!chunkRes.ok) {
         const chunkErr = await chunkRes.json().catch(() => ({}));
-        throw new Error(chunkErr.error || 'Chunk upload failed');
+        throw new Error(chunkErr.error || `Chunk upload failed (${chunkRes.status})`);
       }
       offset = end;
       setUploadProgress(Math.min(95, Math.max(5, Math.round((offset / Math.max(1, file.size)) * 95))));
@@ -1406,12 +1738,12 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     const completeRes = await fetch(`/api/admin/upload-media/complete/${encodeURIComponent(uploadId)}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${authToken}`,
+        Authorization: `Bearer ${activeToken}`,
       },
     });
-    const completeData = await completeRes.json();
+    const completeData = await completeRes.json().catch(() => ({}));
     if (!completeRes.ok || !completeData.url) {
-      throw new Error(completeData.error || 'Upload finalization failed');
+      throw new Error(completeData.error || `Upload finalization failed (${completeRes.status})`);
     }
     setUploadProgress(100);
     if (completeData.previewUrl) {
@@ -1422,9 +1754,17 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
   // Upload Audio File
   const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, target: 'trailer' | number) => {
-    const file = e.target.files?.[0];
-    if (!file || !authToken) return;
-    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : formPrice > 0 ? 'premium' : 'free';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    const activeToken = await getFreshAuthToken();
+    if (!activeToken) {
+      inputEl.value = '';
+      setStatusBanner('অডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
+      return;
+    }
+    // Security: all full episode audio uploads go to protected backend streaming vault (even for free/preview episodes)
+    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
     setBusy(true);
     setStatusBanner(`অডিও ফাইল "${file.name}" আপলোড হচ্ছে...`);
 
@@ -1453,6 +1793,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       const reason = err instanceof Error ? err.message : '';
       setStatusBanner(reason ? `অডিও আপলোড ব্যর্থ: ${reason}` : 'অডিও ফাইল আপলোড করতে সমস্যা হয়েছে।');
     } finally {
+      inputEl.value = '';
       setUploadProgress(null);
       setBusy(false);
     }
@@ -1460,8 +1801,15 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
   // Upload Custom Artwork Poster
   const handleArtworkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !authToken) return;
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    const activeToken = await getFreshAuthToken();
+    if (!activeToken) {
+      inputEl.value = '';
+      setStatusBanner('থাম্বনেল বা পোস্টার আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
+      return;
+    }
     setBusy(true);
     setStatusBanner(`পোস্টার "${file.name}" আপলোড হচ্ছে...`);
 
@@ -1477,6 +1825,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       const reason = err instanceof Error ? err.message : '';
       setStatusBanner(reason ? `ছবি আপলোড ব্যর্থ: ${reason}` : 'ছবি আপলোড করতে সমস্যা হয়েছে।');
     } finally {
+      inputEl.value = '';
       setUploadProgress(null);
       setBusy(false);
     }
@@ -1484,9 +1833,17 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
   // Upload Video File (.mp4, .webm, .mov)
   const handleVideoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, target: 'trailer' | number) => {
-    const file = e.target.files?.[0];
-    if (!file || !authToken) return;
-    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : formPrice > 0 ? 'premium' : 'free';
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    const activeToken = await getFreshAuthToken();
+    if (!activeToken) {
+      inputEl.value = '';
+      setStatusBanner('ভিডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
+      return;
+    }
+    // Security: all full episode video uploads go to protected backend streaming vault (even for free/preview episodes)
+    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
     setBusy(true);
     setStatusBanner(`ভিডিও ফাইল "${file.name}" আপলোড হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন।`);
 
@@ -1517,6 +1874,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       const reason = err instanceof Error ? err.message : '';
       setStatusBanner(reason ? `ভিডিও আপলোড ব্যর্থ: ${reason}` : 'ভিডিও আপলোডে সমস্যা হয়েছে।');
     } finally {
+      inputEl.value = '';
       setUploadProgress(null);
       setBusy(false);
     }
@@ -1541,18 +1899,19 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         const audioUrl = URL.createObjectURL(audioBlob);
         setRecordedAudioUrl(audioUrl);
         setRecorderTarget(target);
-        const recTier: 'free' | 'premium' = target === 'trailer' ? 'free' : formPrice > 0 ? 'premium' : 'free';
+        const recTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
 
         // Upload recorded blob to backend
         const reader = new FileReader();
         reader.onloadend = async () => {
           const base64Data = reader.result as string;
-          if (authToken) {
+          const activeToken = await getFreshAuthToken();
+          if (activeToken) {
             const res = await fetch('/api/admin/upload-media', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                Authorization: `Bearer ${authToken}`,
+                Authorization: `Bearer ${activeToken}`,
               },
               body: JSON.stringify({
                 fileData: base64Data,
@@ -1626,10 +1985,14 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     }
   };
 
+  const demoStoriesInCatalog = stories.filter((s) => DEMO_STORY_IDS.has(s.id));
+  const draftStoriesCount = stories.filter((s) => s.publicationStatus === 'draft').length;
+
   // Filtered stories
   const filteredStories = stories.filter((s) => {
     if (filterLang !== 'all' && s.language !== filterLang) return false;
     if (filterCategory !== 'all' && s.category !== filterCategory) return false;
+    if (filterPubStatus !== 'all' && s.publicationStatus !== filterPubStatus) return false;
     if (catalogSearch.trim()) {
       const q = catalogSearch.toLowerCase();
       return (
@@ -1954,10 +2317,34 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                     : 'ফিল্ম'}
                 </button>
               ))}
+
+              <span className="text-xs text-[#A69E95] ml-2">অবস্থা:</span>
+              {(['all', 'published', 'draft'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setFilterPubStatus(st)}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    filterPubStatus === st
+                      ? st === 'draft'
+                        ? 'bg-amber-500 text-black'
+                        : 'bg-[#EF4444] text-white'
+                      : st === 'draft' && draftStoriesCount > 0
+                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25'
+                      : 'bg-white/[0.04] text-[#A69E95] hover:text-[#F5F2EB]'
+                  }`}
+                >
+                  {st === 'all'
+                    ? 'সব'
+                    : st === 'published'
+                    ? 'লাইভ'
+                    : `ড্রাফট (${draftStoriesCount})`}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-2 min-w-0 sm:w-64">
-              <div className="relative flex-1">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <div className="relative flex-1 min-w-[180px] sm:w-56">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#A69E95]" />
                 <input
                   type="text"
@@ -1968,10 +2355,22 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 />
               </div>
 
+              {isOwnerAdmin && demoStoriesInCatalog.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleBulkDeleteDemoStories}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>সব ডেমো গল্প মুছুন ({demoStoriesInCatalog.length})</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
-                  resetForm();
+                  resetForm(false);
                   setActiveTab('create_edit');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-[#DC2626] to-[#EF4444] text-white text-xs font-semibold shrink-0 cursor-pointer shadow-md shadow-red-950/30"
@@ -1981,6 +2380,30 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Empty state when all demo stories are deleted or search matches none */}
+          {filteredStories.length === 0 && (
+            <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/[0.06] text-center space-y-3">
+              <p className="text-sm text-[#A69E95]">
+                {stories.length === 0
+                  ? 'ক্যাটালগে এখনো কোনো গল্প নেই। এখন “নতুন গল্প” বাটনে ক্লিক করে আপনার প্রথম মৌলিক গল্প আপলোড করুন।'
+                  : 'ফিল্টার বা সার্চের সাথে মেলে এমন কোনো গল্প পাওয়া যায়নি।'}
+              </p>
+              {stories.length === 0 && hasPermission('manage_stories') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm(false);
+                    setActiveTab('create_edit');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#EF4444] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>নতুন গল্প আপলোড করুন</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Stories List */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2004,10 +2427,15 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
                 <div className="flex-1 min-w-0 flex flex-col justify-between">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white/[0.06] text-[#A69E95]">
                         {story.language === 'bn' ? 'বাংলা' : 'हिंदी'} · {story.category}
                       </span>
+                      {story.publicationStatus === 'draft' && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                          ড্রাফট (অপ্রকাশিত)
+                        </span>
+                      )}
                       {story.isFeaturedHero && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30">
                           হিরো বক্সে লাইভ
@@ -2054,7 +2482,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs font-semibold text-red-400 cursor-pointer"
                         >
                           <Edit3 className="h-3 w-3" />
-                          <span>এডিট</span>
+                          <span>{story.publicationStatus === 'draft' ? 'এডিট ও প্রকাশ' : 'এডিট'}</span>
                         </button>
 
                         {(isOwnerAdmin || story.publicationStatus === 'draft') && (
@@ -2079,28 +2507,85 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
       {/* TAB 2: CREATE / EDIT STORY WITH AUDIO UPLOAD & RECORDING */}
       {effectiveTab === 'create_edit' && hasPermission('manage_stories') && (
-        <form onSubmit={handleSaveStory} className="space-y-6">
+        <form ref={storyFormRef} onSubmit={handleSaveStory} className="space-y-6">
           <div className="p-6 rounded-2xl bg-gradient-to-b from-[#16131A] via-[#100D14] to-[#09080B] border border-white/[0.08] shadow-xl space-y-6">
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
-              <div>
-                <h2 className="font-editorial text-xl font-bold text-[#F5F2EB]">
-                  {editingId ? `গল্প সম্পাদনা: ${formTitle || editingId}` : 'নতুন কন্টেন্ট প্রকাশ ও অডিও আপলোড'}
-                </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-editorial text-xl font-bold text-[#F5F2EB]">
+                    {editingId ? `গল্প সম্পাদনা: ${formTitle || editingId}` : 'নতুন কন্টেন্ট প্রকাশ ও অডিও আপলোড'}
+                  </h2>
+                  {formPubStatus === 'draft' && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/35 text-[11px] font-bold text-amber-300">
+                      ড্রাফট মোড
+                    </span>
+                  )}
+                  {!editingId && localDraftSavedAt && (
+                    <span className="text-[11px] text-amber-300/80">
+                      · অটো-ব্যাকআপ সেভড ({new Date(localDraftSavedAt).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' })})
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-[#A69E95]">
-                  এখানে তথ্য পূরণ করে সেভ করলেই গল্পটি স্বয়ংক্রিয়ভাবে অডিও গল্প ও নতুন গল্পের সবার প্রথমে চলে আসবে।
+                  কাজের মাঝে ব্যস্ত হয়ে পড়লে যেকোনো সময় উপরে বা নিচে “ড্রাফট সেভ করুন” বাটনে ক্লিক করে রেখে যেতে পারবেন।
                 </p>
               </div>
 
-              {editingId && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={resetForm}
-                  className="px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs font-semibold text-red-400 cursor-pointer"
+                  disabled={busy}
+                  onClick={() => void submitStoryWithStatus('draft')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-200 cursor-pointer disabled:opacity-50"
                 >
-                  + নতুন গল্প তৈরি করুন
+                  <FileText className="h-3.5 w-3.5 text-amber-300" />
+                  <span>{busy ? 'সেভ হচ্ছে...' : 'ড্রাফট সেভ করুন'}</span>
                 </button>
-              )}
+
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={() => resetForm(true)}
+                    className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs font-semibold text-red-400 cursor-pointer"
+                  >
+                    + নতুন গল্প তৈরি করুন
+                  </button>
+                )}
+              </div>
             </div>
+
+            {!editingId && pendingLocalDraft && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                    <RotateCcw className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                    <span>আগে শুরু করা একটি অসম্পূর্ণ গল্পের অটো-ব্যাকআপ পাওয়া গেছে</span>
+                  </p>
+                  <p className="text-[11px] text-amber-100/80">
+                    {pendingLocalDraft.title?.trim()
+                      ? `শিরোনাম: "${pendingLocalDraft.title}"`
+                      : 'শিরোনামহীন খসড়া'} · সংরক্ষিত সময়:{' '}
+                    {new Date(pendingLocalDraft.savedAt).toLocaleString('bn-BD')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={restoreLocalStoryDraft}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold cursor-pointer"
+                  >
+                    পুনরুদ্ধার করুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearLocalStoryDraft}
+                    className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-[#F5F2EB] cursor-pointer"
+                  >
+                    মুছে ফেলুন
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Language Selection & 1-Click Auto Hindi Conversion */}
             <div className="space-y-3 p-4 rounded-xl bg-white/[0.02] border border-white/[0.06]">
@@ -2591,6 +3076,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   </div>
                   <video
                     controls
+                    controlsList="nodownload"
+                    disablePictureInPicture
                     playsInline
                     src={resolveAdminPreviewUrl(trailerVideoUrl)}
                     className="w-full max-h-56 rounded-lg bg-black border border-white/[0.06] object-contain"
@@ -2605,7 +3092,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                     <Volume2 className="h-4 w-4 text-red-400 shrink-0" />
                     <span className="font-mono text-red-300 truncate">{trailerAudioUrl}</span>
                   </div>
-                  <audio controls src={resolveAdminPreviewUrl(trailerAudioUrl)} className="h-7 w-48 shrink-0" />
+                  <audio controls controlsList="nodownload" src={resolveAdminPreviewUrl(trailerAudioUrl)} className="h-7 w-48 shrink-0" />
                 </div>
               )}
             </div>
@@ -2898,7 +3385,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                             সরান
                           </button>
                         </div>
-                        <video controls playsInline src={resolveAdminPreviewUrl(ep.videoUrl)} className="w-full max-h-44 rounded bg-black object-contain" />
+                        <video controls controlsList="nodownload" disablePictureInPicture playsInline src={resolveAdminPreviewUrl(ep.videoUrl)} className="w-full max-h-44 rounded bg-black object-contain" />
                       </div>
                     )}
 
@@ -2908,7 +3395,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           <Music className="h-4 w-4 text-red-400 shrink-0" />
                           <span className="font-mono text-red-300 truncate">{ep.audioUrl}</span>
                         </div>
-                        <audio controls src={resolveAdminPreviewUrl(ep.audioUrl)} className="h-6 w-44 shrink-0" />
+                        <audio controls controlsList="nodownload" src={resolveAdminPreviewUrl(ep.audioUrl)} className="h-6 w-44 shrink-0" />
                       </div>
                     )}
                   </div>
@@ -2916,14 +3403,38 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-4 px-6 rounded-xl bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#B91C1C] hover:brightness-110 text-white font-bold text-sm transition-all shadow-xl shadow-red-950/40 cursor-pointer flex items-center justify-center gap-2"
-            >
-              <Save className="h-4 w-4" />
-              <span>{editingId ? 'পরিবর্তন সংরক্ষণ করুন' : 'নতুন গল্প প্রকাশ করুন (সবার প্রথমে যুক্ত হবে)'}</span>
-            </button>
+            <div className="flex flex-col sm:flex-row items-stretch gap-3 pt-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void submitStoryWithStatus('draft')}
+                className="sm:w-1/3 py-4 px-5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 font-bold text-sm transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                <FileText className="h-4 w-4 text-amber-300" />
+                <span>{busy ? 'সেভ হচ্ছে...' : 'ড্রাফট হিসেবে সেভ করুন'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (storyFormRef.current && !storyFormRef.current.reportValidity()) {
+                    return;
+                  }
+                  void submitStoryWithStatus('published');
+                }}
+                className="sm:flex-1 py-4 px-6 rounded-xl bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#B91C1C] hover:brightness-110 text-white font-bold text-sm transition-all shadow-xl shadow-red-950/40 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                <Save className="h-4 w-4" />
+                <span>
+                  {editingId
+                    ? formPubStatus === 'draft'
+                      ? 'এখনই লাইভ প্রকাশ করুন (Publish)'
+                      : 'পরিবর্তন সংরক্ষণ করুন'
+                    : 'নতুন গল্প প্রকাশ করুন (সবার প্রথমে যুক্ত হবে)'}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -4383,7 +4894,7 @@ service firebase.storage {
     function isVerifiedEmail() { return request.auth != null && request.auth.token.email_verified == true; }
     function isOwnerOrAdmin() {
       return isVerifiedEmail() && (
-        request.auth.token.email == 'joydas.21071997@gmail.com' ||
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'joydas.21071997@gmail.com') ||
         request.auth.token.role in ['owner', 'admin'] || request.auth.token.admin == true
       );
     }
@@ -4393,9 +4904,9 @@ service firebase.storage {
     }
     function isValidMedia(folder, fileName) {
       return request.resource != null && request.resource.size > 0 && (
-        (folder == 'artwork' && fileName.matches('^.+\\\\.([jJ][pP][eE]?[gG]|[pP][nN][gG]|[wW][eE][bB][pP])$') && request.resource.size <= 10 * 1024 * 1024 && request.resource.contentType.matches('^image/(jpeg|png|webp)$')) ||
-        (folder == 'audio' && fileName.matches('^.+\\\\.([mM][pP]3|[wW][aA][vV]|[oO][gG][gG]|[mM]4[aA]|[wW][eE][bB][mM])$') && request.resource.size <= 150 * 1024 * 1024 && request.resource.contentType.matches('^audio/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|aac|webm)$')) ||
-        (folder == 'video' && fileName.matches('^.+\\\\.([mM][pP]4|[wW][eE][bB][mM]|[mM][oO][vV]|[mM][kK][vV])$') && request.resource.size <= 150 * 1024 * 1024 && request.resource.contentType.matches('^video/(mp4|webm|quicktime|x-matroska)$'))
+        (folder == 'artwork' && fileName.matches('^.+\\\\.([jJ][pP][eE]?[gG]|[pP][nN][gG]|[wW][eE][bB][pP])$') && request.resource.size <= 10 * 1024 * 1024 && request.resource.contentType.matches('^image/(jpeg|jpg|pjpeg|png|webp)$')) ||
+        (folder == 'audio' && fileName.matches('^.+\\\\.([mM][pP]3|[wW][aA][vV]|[oO][gG][gG]|[mM]4[aA]|[wW][eE][bB][mM])$') && request.resource.size <= 150 * 1024 * 1024 && request.resource.contentType.matches('^audio/(mpeg|mp3|x-mpeg|x-mpeg-3|mpeg3|wav|x-wav|wave|ogg|mp4|x-m4a|m4a|aac|webm)$')) ||
+        (folder == 'video' && fileName.matches('^.+\\\\.([mM][pP]4|[wW][eE][bB][mM]|[mM][oO][vV]|[mM][kK][vV])$') && request.resource.size <= 150 * 1024 * 1024 && request.resource.contentType.matches('^video/(mp4|webm|quicktime|x-matroska|mpeg)$'))
       );
     }
     match /stories/premium/{folder}/{fileName} {

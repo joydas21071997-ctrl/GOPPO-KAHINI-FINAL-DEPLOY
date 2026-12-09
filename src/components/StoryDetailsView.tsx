@@ -13,6 +13,7 @@ import {
 import { getEpisodePath, getStoryPath } from '../utils/routes';
 import { ArtworkImage } from './ArtworkImage';
 import { SocialShareModal } from './SocialShareModal';
+import { StoryCommentsSection } from './StoryCommentsSection';
 import { StoryProgressIndicator } from './StoryProgressIndicator';
 import { AdSlotContainer, type AdSettings } from './AdSlotContainer';
 
@@ -31,6 +32,7 @@ interface StoryDetailsViewProps {
   onPlayEpisode: (story: StoryItem, episode: Episode) => void;
   onEpisodeComplete?: (story: StoryItem, episode: Episode) => void;
   onBuyTicket: (story: StoryItem) => void;
+  onRequireLogin?: () => void;
 }
 
 export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
@@ -48,6 +50,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
   onPlayEpisode,
   onEpisodeComplete,
   onBuyTicket,
+  onRequireLogin,
 }) => {
   const [activeVideoModal, setActiveVideoModal] = useState<{
     url: string;
@@ -59,7 +62,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
   const openAuthorizedEpisodeVideo = async (ep: Episode) => {
     const rawUrl = ep.videoUrl || '';
     if (!rawUrl) return;
-    if (isEpisodeFree(story, ep) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
+    if (!rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
       setActiveVideoModal({
         url: rawUrl,
         title: `${story.title} — ${ep.title}`,
@@ -165,11 +168,17 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
             </button>
           </div>
 
-          <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-white/[0.08]">
+          <div
+            onContextMenu={(e) => e.preventDefault()}
+            className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-white/[0.08] select-none"
+          >
             <video
               controls
+              controlsList="nodownload noplaybackrate"
+              disablePictureInPicture
               autoPlay
               playsInline
+              onContextMenu={(e) => e.preventDefault()}
               src={activeVideoModal.url}
               onEnded={() => {
                 if (activeVideoModal.episode) {
@@ -572,6 +581,13 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
           />
         )}
       </section>
+
+      <StoryCommentsSection
+        storyId={story.id}
+        language={story.language}
+        user={user}
+        onRequireLogin={onRequireLogin}
+      />
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Crown, Headphones, Play, Sparkles, Ticket } from 'lucide-react';
+import { Crown, Headphones, Play, Share2, Sparkles, Ticket } from 'lucide-react';
 import type { PlaybackProgress, StoryItem } from '../types/content';
 import type { UIStrings } from '../i18n/translations';
 import { isFreeStory } from '../utils/contentClassification';
@@ -18,6 +18,7 @@ interface StoryCardProps {
   onOpenDetails: (storyId: string) => void;
   onBuyTicket: (story: StoryItem) => void;
   onPlayTrailer: (story: StoryItem) => void;
+  onShare?: (story: StoryItem) => void;
 }
 
 export const StoryCard: React.FC<StoryCardProps> = ({
@@ -31,6 +32,7 @@ export const StoryCard: React.FC<StoryCardProps> = ({
   onOpenDetails,
   onBuyTicket,
   onPlayTrailer,
+  onShare,
 }) => {
   const isFree = isFreeStory(story);
   const hasFullAccess = isFree || hasTicket || unlockedViaNPass;
@@ -87,7 +89,22 @@ export const StoryCard: React.FC<StoryCardProps> = ({
           </span>
         </div>
 
-        {/* Bottom Trailer Quick-Play Button */}
+        {/* Bottom Quick-Share + Trailer Quick-Play Buttons */}
+        {onShare && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onShare(story);
+            }}
+            aria-label={`শেয়ার করুন: ${story.title}`}
+            title="গল্পটি শেয়ার করুন"
+            className="absolute bottom-2 left-2 inline-flex items-center justify-center h-7 w-7 rounded-full bg-black/75 border border-white/20 text-[#E5DFD5] hover:bg-[#EF4444] hover:border-red-400 hover:text-white backdrop-blur-sm transition-all cursor-pointer shadow-md"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={(e) => {

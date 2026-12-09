@@ -24,6 +24,7 @@ import {
 import { getEpisodePath, getStoryPath } from '../utils/routes';
 import { ArtworkImage } from './ArtworkImage';
 import { SocialShareModal } from './SocialShareModal';
+import { StoryCommentsSection } from './StoryCommentsSection';
 import { StoryProgressIndicator } from './StoryProgressIndicator';
 import { AdSlotContainer, type AdSettings } from './AdSlotContainer';
 
@@ -43,6 +44,7 @@ interface EpisodeDetailsViewProps {
   onPlayEpisode: (story: StoryItem, episode: Episode) => void;
   onEpisodeComplete?: (story: StoryItem, episode: Episode) => void;
   onBuyTicket: (story: StoryItem) => void;
+  onRequireLogin?: () => void;
 }
 
 export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
@@ -61,6 +63,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   onPlayEpisode,
   onEpisodeComplete,
   onBuyTicket,
+  onRequireLogin,
 }) => {
   const [videoTheaterOpen, setVideoTheaterOpen] = useState(false);
   const [authorizedVideoUrl, setAuthorizedVideoUrl] = useState<string>('');
@@ -69,7 +72,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   const openAuthorizedVideoTheater = async () => {
     const rawUrl = episode.videoUrl || '';
     if (!rawUrl) return;
-    if (isEpisodeFree(story, episode) || !rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
+    if (!rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
       setAuthorizedVideoUrl(rawUrl);
       setVideoTheaterOpen(true);
       return;
@@ -176,11 +179,17 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
             </button>
           </div>
 
-          <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-white/[0.08]">
+          <div
+            onContextMenu={(e) => e.preventDefault()}
+            className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-white/[0.08] select-none"
+          >
             <video
               controls
+              controlsList="nodownload noplaybackrate"
+              disablePictureInPicture
               autoPlay
               playsInline
+              onContextMenu={(e) => e.preventDefault()}
               src={authorizedVideoUrl || episode.videoUrl}
               onEnded={() => onEpisodeComplete?.(story, episode)}
               className="h-full w-full object-contain"
@@ -448,6 +457,15 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
           </div>
         </section>
       )}
+
+      <StoryCommentsSection
+        storyId={story.id}
+        episodeId={episode.id}
+        episodeTitle={episode.title}
+        language={story.language}
+        user={user}
+        onRequireLogin={onRequireLogin}
+      />
 
       <AdSlotContainer
         placement="story_details_bottom"

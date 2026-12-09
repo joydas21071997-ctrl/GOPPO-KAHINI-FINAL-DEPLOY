@@ -31,7 +31,9 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'joydas.21071997@gmail.com';
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'joydas.21071997@gmail.com';
     }
 
     function isAdmin() {
@@ -140,8 +142,8 @@ service cloud.firestore {
         data.category in ['audio', 'animation', 'films'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 100 &&
-        data.coverArt is string && data.coverArt.size() >= 1 && data.coverArt.size() <= 500 &&
-        data.heroArt is string && data.heroArt.size() >= 1 && data.heroArt.size() <= 500 &&
+        data.coverArt is string && data.coverArt.size() >= 1 && data.coverArt.size() <= 1000 &&
+        data.heroArt is string && data.heroArt.size() >= 1 && data.heroArt.size() <= 1000 &&
         data.ticketPriceInr is number && data.ticketPriceInr >= 0 && data.ticketPriceInr <= 50000 &&
         data.accessPolicy in ['ticket_only', 'npass_included', 'both'] &&
         data.publicationStatus in ['published', 'draft'] &&
@@ -256,6 +258,22 @@ service cloud.firestore {
         (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64)) &&
         data.updatedBy == request.auth.uid &&
         data.updatedAt == request.time;
+    }
+
+    function isValidStoryComment(data, commentId) {
+      return data.keys().hasAll(['id', 'storyId', 'userId', 'authorName', 'authorRole', 'text', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storyId', 'episodeId', 'episodeTitle', 'userId', 'authorName', 'authorRole', 'text', 'createdAt', 'updatedAt']) &&
+        data.id == commentId &&
+        isValidId(data.storyId) &&
+        (!('episodeId' in data) || isValidId(data.episodeId)) &&
+        (!('episodeTitle' in data) || (data.episodeTitle is string && data.episodeTitle.size() <= 200)) &&
+        isValidId(data.userId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorRole in ['listener', 'admin'] &&
+        (data.authorRole == 'listener' || isAdmin()) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // Owner/Admin registry: read by own admin or other admins; only bootstrapped verified owner can register own doc once
@@ -444,6 +462,31 @@ service cloud.firestore {
         ]) &&
         isAdmin();
       allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // Audience Comments: public read per story; verified owner create/edit/delete; Admin can moderate/delete
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if resource.data.storyId is string;
+      allow create: if isValidId(commentId) &&
+        isVerifiedUser() &&
+        isOwner(incoming().userId) &&
+        isValidStoryComment(incoming(), commentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(commentId) &&
+        isVerifiedUser() &&
+        isValidStoryComment(incoming(), commentId) &&
+        incoming().id == existing().id &&
+        incoming().storyId == existing().storyId &&
+        incoming().userId == existing().userId &&
+        incoming().authorRole == existing().authorRole &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(existing().userId) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'authorName', 'updatedAt']))
+        );
+      allow delete: if isValidId(commentId) && (isAdmin() || (isVerifiedUser() && isOwner(existing().userId)));
     }
   }
 }

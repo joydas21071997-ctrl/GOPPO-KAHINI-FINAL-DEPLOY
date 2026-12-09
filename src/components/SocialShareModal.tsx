@@ -61,6 +61,21 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
     }
   };
 
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleNativeShare = async () => {
+    if (!canNativeShare) return;
+    try {
+      await navigator.share({
+        title: `${title} — Goppo Kahini`,
+        text: `${title} — গপ্পো কাহিনী (goppokahini.in)`,
+        url,
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in">
       <div className="w-full max-w-md rounded-3xl bg-[#1A0C0C] border border-red-500/30 p-6 shadow-2xl space-y-6">
@@ -78,7 +93,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-3">
           <p className="text-xs text-[#D1C5C5] truncate font-medium">{title}</p>
           <div className="grid grid-cols-2 gap-3">
             {shareLinks.map((item) => (
@@ -94,6 +109,17 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
               </a>
             ))}
           </div>
+
+          {canNativeShare && (
+            <button
+              type="button"
+              onClick={() => void handleNativeShare()}
+              className="w-full flex items-center justify-center gap-2 p-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-[#F5F2EB] transition-all cursor-pointer"
+            >
+              <Share2 className="h-4 w-4 text-[#EF4444]" />
+              <span>অন্যান্য অ্যাপে শেয়ার করুন</span>
+            </button>
+          )}
         </div>
 
         <div className="space-y-2 pt-2 border-t border-white/[0.06]">

@@ -90,6 +90,7 @@ dotenv.config();
 
 interface PersistedState {
   stories: StoryItem[];
+  deletedStoryIds?: string[];
   categoryToggles: Record<ContentCategory, boolean>;
   users: Record<string, UserProfile>;
   editors?: Record<string, EditorGrant>; // keyed by lowercase email
@@ -185,6 +186,7 @@ function createDefaultState(): PersistedState {
 
   return {
     stories: structuredClone(INITIAL_STORIES),
+    deletedStoryIds: [],
     categoryToggles,
     users: {},
     editors: {},
@@ -242,12 +244,12 @@ function ensureUserEntitlements(user: UserProfile): boolean {
   return changed;
 }
 
-function loadState(): PersistedState {
+function loadState(): { state: PersistedState; loadedFromDisk: boolean } {
   try {
     if (fs.existsSync(STATE_FILE)) {
       const raw = fs.readFileSync(STATE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as PersistedState;
-      if (parsed && Array.isArray(parsed.stories) && parsed.stories.length > 0) {
+      if (parsed && Array.isArray(parsed.stories)) {
         if (!parsed.pricingMigratedTo9) {
           parsed.stories = parsed.stories.map((s) =>
             s.ticketPriceInr > 0
@@ -256,7 +258,19 @@ function loadState(): PersistedState {
           );
           parsed.pricingMigratedTo9 = true;
         }
-        parsed.stories = sortStoriesNewestFirst(parsed.stories);
+        parsed.deletedStoryIds = Array.isArray(parsed.deletedStoryIds)
+          ? Array.from(
+              new Set(
+                parsed.deletedStoryIds.filter(
+                  (id): id is string => typeof id === 'string' && id.trim().length > 0,
+                ),
+              ),
+            )
+          : [];
+        const deletedSet = new Set(parsed.deletedStoryIds);
+        parsed.stories = sortStoriesNewestFirst(
+          parsed.stories.filter((s) => s && s.id && !deletedSet.has(s.id)),
+        );
         parsed.editors = parsed.editors || {};
         parsed.usedGatewayPaymentIds = Array.isArray(parsed.usedGatewayPaymentIds)
           ? parsed.usedGatewayPaymentIds
@@ -282,7 +296,7 @@ function loadState(): PersistedState {
           parsed.fcmTokensByUser && typeof parsed.fcmTokensByUser === 'object'
             ? parsed.fcmTokensByUser
             : {};
-        return parsed;
+        return { state: parsed, loadedFromDisk: true };
       }
     }
   } catch {
@@ -292,10 +306,10 @@ function loadState(): PersistedState {
   fresh.pricingMigratedTo9 = true;
   fresh.usedGatewayPaymentIds = [];
   fresh.fcmTokensByUser = {};
-  return fresh;
+  return { state: fresh, loadedFromDisk: false };
 }
 
-const state: PersistedState = loadState();
+const { state, loadedFromDisk } = loadState();
 const audioBufferCache = new Map<string, Buffer>();
 
 function loadMediaManifest(): Record<string, MediaManifestEntry> {
@@ -616,11 +630,11 @@ function sanitizeStoriesForViewer(stories: StoryItem[], user: UserProfile | null
       const clean = stripMediaTokenQuery(rawUrl);
       if (!clean) return undefined;
       const fn = extractUploadedFilenameFromUrl(clean);
-      if (fn && (forceSign || !isFree || !isPublished)) {
+      if (fn && (forceSign || fn.startsWith('prem_') || !isFree || !isPublished)) {
         const mt = createSignedMediaToken(
           MEDIA_SIGNING_SECRET,
           { fn, sid: story.id, eid: epId, uid: viewerUid },
-          7200,
+          3600,
         );
         return `/api/uploads/${fn}?mt=${encodeURIComponent(mt)}`;
       }
@@ -636,8 +650,8 @@ function sanitizeStoriesForViewer(stories: StoryItem[], user: UserProfile | null
       }
       return {
         ...ep,
-        audioUrl: signIfProtectedUpload(ep.audioUrl, ep.id),
-        videoUrl: signIfProtectedUpload(ep.videoUrl, ep.id),
+        audioUrl: signIfProtectedUpload(ep.audioUrl, ep.id, true),
+        videoUrl: signIfProtectedUpload(ep.videoUrl, ep.id, true),
       };
     });
 
@@ -654,6 +668,8 @@ function sanitizeStoriesForViewer(stories: StoryItem[], user: UserProfile | null
 
     return {
       ...story,
+      trailerAudioUrl: signIfProtectedUpload(story.trailerAudioUrl, 'trailer'),
+      trailerVideoUrl: signIfProtectedUpload(story.trailerVideoUrl, 'trailer'),
       episodes: sanitizedEpisodes,
     };
   });
@@ -734,12 +750,28 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       if (!cloudData) return;
       let updated = false;
       if (cloudData.stories && cloudData.stories.length > 0) {
-        const merged = new Map<string, StoryItem>();
-        for (const s of state.stories) merged.set(s.id, s);
-        for (const s of cloudData.stories) {
-          if (s.id && s.title) merged.set(s.id, s);
+        const deletedSet = new Set(state.deletedStoryIds || []);
+        if (!loadedFromDisk) {
+          // Fresh ephemeral boot without local disk state: Firestore holds the authoritative catalog,
+          // so deleted demo stories from INITIAL_STORIES are not resurrected.
+          state.stories = sortStoriesNewestFirst(
+            cloudData.stories.filter((s) => s.id && s.title && !deletedSet.has(s.id)),
+          );
+        } else {
+          const merged = new Map<string, StoryItem>();
+          for (const s of state.stories) {
+            if (!deletedSet.has(s.id)) merged.set(s.id, s);
+          }
+          for (const s of cloudData.stories) {
+            if (!s.id || !s.title) continue;
+            if (deletedSet.has(s.id)) {
+              void deleteStoryFromFirestoreRest(s.id);
+              continue;
+            }
+            merged.set(s.id, s);
+          }
+          state.stories = sortStoriesNewestFirst(Array.from(merged.values()));
         }
-        state.stories = sortStoriesNewestFirst(Array.from(merged.values()));
         updated = true;
       }
       if (cloudData.categories) {
@@ -1768,12 +1800,24 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       audioBufferCache.set(cacheKey, wavBuffer);
     }
 
+    if (req.query.download !== undefined || req.query.dl !== undefined) {
+      res.status(403).json({ error: 'Direct downloading of protected audio streams is disabled.' });
+      return;
+    }
+    if ((req.get('sec-fetch-dest') || '').toLowerCase() === 'document') {
+      res.status(403).json({ error: 'Audio streaming is permitted only within the official player.' });
+      return;
+    }
+
     const totalLength = wavBuffer.length;
     const range = req.headers.range;
 
     res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', 'private, no-store');
 
     if (range) {
       const match = /bytes=(\d+)-(\d*)/.exec(range);
@@ -2408,16 +2452,34 @@ Respond with strictly valid JSON in this exact structure:
       }
     }
 
+    if (req.query.download !== undefined || req.query.dl !== undefined) {
+      res.status(403).json({ error: 'Direct file downloads are disabled.' });
+      return;
+    }
+
     const manifest = mediaManifest[fileName];
     const ext = path.extname(fileName).slice(1).toLowerCase();
     const specResult = resolveExtensionSpec(fileName, manifest?.mimeType, manifest?.mediaType);
     const safeMime = manifest?.mimeType || specResult?.spec.mime || 'application/octet-stream';
+    const isAudioOrVideo = specResult?.spec.kind === 'audio' || specResult?.spec.kind === 'video';
+
+    if (isAudioOrVideo && (req.get('sec-fetch-dest') || '').toLowerCase() === 'document') {
+      res.status(403).json({
+        error: 'Direct browser tab downloads are disabled. Stream inside goppokahini.in.',
+      });
+      return;
+    }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader(
+      'Cross-Origin-Resource-Policy',
+      isAudioOrVideo ? 'same-origin' : 'cross-origin',
+    );
+    res.setHeader(
       'Cache-Control',
-      accessInfo.isPublicFree ? 'public, max-age=86400' : 'private, no-store',
+      accessInfo.isPublicFree && !isAudioOrVideo ? 'public, max-age=86400' : 'private, no-store',
     );
     res.setHeader('Accept-Ranges', 'bytes');
 
@@ -2589,10 +2651,62 @@ Respond with strictly valid JSON in this exact structure:
       state.stories.unshift(newStory);
     }
 
+    if (Array.isArray(state.deletedStoryIds) && state.deletedStoryIds.includes(id)) {
+      state.deletedStoryIds = state.deletedStoryIds.filter((sid) => sid !== id);
+    }
     state.stories = sortStoriesNewestFirst(state.stories);
     saveState();
     void syncStoryToFirestoreRest(newStory, extractBearerToken(req));
-    res.json({ stories: state.stories, categories: computeCategories() });
+    res.json({ stories: sanitizeStoriesForViewer(state.stories, user), categories: computeCategories() });
+  });
+
+  // Bulk delete stories (Owner/Admin for published stories; manage_stories for drafts)
+  app.post('/api/admin/stories/bulk-delete', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!hasStaffPermission(user, 'manage_stories')) {
+      res.status(403).json({ error: 'Permission required: manage_stories.' });
+      return;
+    }
+    const rawIds: unknown[] = Array.isArray(req.body?.storyIds) ? req.body.storyIds : [];
+    const requestedIds = Array.from(
+      new Set(
+        rawIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)),
+      ),
+    );
+    if (requestedIds.length === 0) {
+      res.status(400).json({ error: 'No valid story IDs provided.' });
+      return;
+    }
+    const targetStories = state.stories.filter((s) => requestedIds.includes(s.id));
+    if (targetStories.some((s) => s.publicationStatus === 'published') && user?.role !== 'admin') {
+      res.status(403).json({
+        error: 'Only Owner/Administrator can permanently delete published stories.',
+      });
+      return;
+    }
+
+    saveStateBackup(`pre-bulk-delete-${requestedIds.length}`);
+    const removeSet = new Set(requestedIds);
+    state.stories = state.stories.filter((s) => !removeSet.has(s.id));
+    state.deletedStoryIds = Array.from(
+      new Set([...(state.deletedStoryIds || []), ...requestedIds]),
+    );
+    saveState();
+
+    const bearer = extractBearerToken(req);
+    const results = await Promise.all(
+      requestedIds.map((sid) => deleteStoryFromFirestoreRest(sid, bearer)),
+    );
+    const firestoreDeletedCount = results.filter(Boolean).length;
+
+    res.json({
+      stories: sortStoriesNewestFirst(state.stories),
+      categories: computeCategories(),
+      deletedCount: targetStories.length,
+      firestoreDeletedCount,
+    });
   });
 
   // Delete story (Drafts: Admin or manage_stories Editor; Published stories: Owner/Admin ONLY)
@@ -2620,9 +2734,14 @@ Respond with strictly valid JSON in this exact structure:
     }
     saveStateBackup(`pre-delete-${storyId}`);
     state.stories = state.stories.filter((s) => s.id !== storyId);
+    state.deletedStoryIds = Array.from(new Set([...(state.deletedStoryIds || []), storyId]));
     saveState();
-    void deleteStoryFromFirestoreRest(storyId, extractBearerToken(req));
-    res.json({ stories: sortStoriesNewestFirst(state.stories), categories: computeCategories() });
+    const firestoreDeleted = await deleteStoryFromFirestoreRest(storyId, extractBearerToken(req));
+    res.json({
+      stories: sortStoriesNewestFirst(state.stories),
+      categories: computeCategories(),
+      firestoreDeleted,
+    });
   });
 
   // Update platform settings (OWNER / ADMIN ONLY)

@@ -303,12 +303,12 @@
         "coverArt": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 500
+          "maxLength": 1000
         },
         "heroArt": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 500
+          "maxLength": 1000
         },
         "trailerTitle": {
           "type": "string",
@@ -554,6 +554,64 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "StoryComment": {
+      "title": "StoryComment",
+      "description": "Audience review and discussion comments per story (and optional episode), linked to Firebase Auth uid without PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "episodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "episodeTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorRole": {
+          "type": "string",
+          "enum": ["listener", "admin"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "storyId", "userId", "authorName", "authorRole", "text", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -604,6 +662,10 @@
     "/ad_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AdConfiguration" },
       "description": "Advertisement monetization settings separated into admin-only draft and publicly readable published docs."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/StoryComment" },
+      "description": "Audience comments per story and episode with owner-bound edits and admin moderation."
     }
   }
 }

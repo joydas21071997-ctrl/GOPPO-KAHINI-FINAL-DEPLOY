@@ -6,9 +6,12 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   where,
 } from 'firebase/firestore';
 import {
@@ -30,6 +33,7 @@ import {
   type Language,
   type OrderRecord,
   type PlaybackProgress,
+  type StoryComment,
   type StoryItem,
   type StoryTicketEntitlement,
   type UserProfile,
@@ -913,4 +917,171 @@ export async function fetchDraftAdsFromFirestore(): Promise<AdSettings | null> {
     return null;
   }
 }
+
+function toEpochMs(value: unknown): number {
+  if (value instanceof Timestamp) return value.toMillis();
+  if (value && typeof value === 'object' && 'toMillis' in value && typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
+  return Date.now();
+}
+
+export function subscribeToStoryComments(
+  storyId: string,
+  onComments: (comments: StoryComment[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  if (!isFirebaseConfigured || !db || !storyId) {
+    onComments([]);
+    return () => {};
+  }
+
+  const safeStoryId = sanitizeId(storyId);
+  const q = query(collection(db, 'comments'), where('storyId', '==', safeStoryId), limit(50));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StoryComment[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (typeof d.text !== 'string' || !d.text.trim()) return;
+        items.push({
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          storyId: typeof d.storyId === 'string' ? d.storyId : safeStoryId,
+          ...(typeof d.episodeId === 'string' ? { episodeId: d.episodeId } : {}),
+          ...(typeof d.episodeTitle === 'string' ? { episodeTitle: d.episodeTitle } : {}),
+          userId: typeof d.userId === 'string' ? d.userId : '',
+          authorName: typeof d.authorName === 'string' && d.authorName.trim() ? d.authorName.trim() : 'Listener',
+          authorRole: d.authorRole === 'admin' ? 'admin' : 'listener',
+          text: d.text,
+          createdAtMs: toEpochMs(d.createdAt),
+          updatedAtMs: toEpochMs(d.updatedAt),
+        });
+      });
+      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onComments(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, `comments?storyId=${safeStoryId}`);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export async function createStoryComment(params: {
+  storyId: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  authorName: string;
+  isAdminUser?: boolean;
+  text: string;
+}): Promise<string> {
+  const fbUser = auth?.currentUser;
+  if (!isFirebaseConfigured || !db || !fbUser || !fbUser.emailVerified || !VALID_ID_REGEX.test(fbUser.uid)) {
+    throw new Error('কমেন্ট পোস্ট করতে যাচাইকৃত Firebase অ্যাকাউন্ট দিয়ে লগইন করুন।');
+  }
+
+  const safeStoryId = sanitizeId(params.storyId);
+  const cleanText = (params.text || '').trim().slice(0, 1000);
+  if (!cleanText) {
+    throw new Error('অনুগ্রহ করে আপনার মন্তব্য লিখুন।');
+  }
+
+  const cleanAuthor =
+    (params.authorName || fbUser.displayName || fbUser.email?.split('@')[0] || 'Listener')
+      .trim()
+      .slice(0, 80) || 'Listener';
+
+  let authorRole: 'listener' | 'admin' = 'listener';
+  if (params.isAdminUser) {
+    const confirmedAdmin = await ensureBootstrappedAdminDoc(fbUser).catch(() => false);
+    if (confirmedAdmin) {
+      authorRole = 'admin';
+    }
+  }
+
+  const commentId = sanitizeId(`cmt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const path = `comments/${commentId}`;
+  const safeEpisodeId = params.episodeId ? sanitizeId(params.episodeId) : '';
+  const cleanEpTitle = (params.episodeTitle || '').trim().slice(0, 200);
+
+  const payload: Record<string, unknown> = {
+    id: commentId,
+    storyId: safeStoryId,
+    ...(safeEpisodeId ? { episodeId: safeEpisodeId } : {}),
+    ...(safeEpisodeId && cleanEpTitle ? { episodeTitle: cleanEpTitle } : {}),
+    userId: fbUser.uid,
+    authorName: cleanAuthor,
+    authorRole,
+    text: cleanText,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'comments', commentId), payload);
+    return commentId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateStoryComment(params: {
+  commentId: string;
+  text: string;
+  authorName?: string;
+}): Promise<void> {
+  const fbUser = auth?.currentUser;
+  if (!isFirebaseConfigured || !db || !fbUser || !fbUser.emailVerified) {
+    throw new Error('আপডেট করতে যাচাইকৃত অ্যাকাউন্টে লগইন থাকতে হবে।');
+  }
+
+  const safeId = sanitizeId(params.commentId);
+  const cleanText = (params.text || '').trim().slice(0, 1000);
+  if (!cleanText) {
+    throw new Error('মন্তব্য খালি রাখা যাবে না।');
+  }
+
+  const path = `comments/${safeId}`;
+  try {
+    const ref = doc(db, 'comments', safeId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      throw new Error('কমেন্টটি পাওয়া যায়নি।');
+    }
+    const existing = snap.data();
+    const cleanAuthor = (params.authorName || existing.authorName || 'Listener').trim().slice(0, 80) || 'Listener';
+    await setDoc(ref, {
+      ...existing,
+      text: cleanText,
+      authorName: cleanAuthor,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStoryComment(commentId: string): Promise<void> {
+  const fbUser = auth?.currentUser;
+  if (!isFirebaseConfigured || !db || !fbUser || !fbUser.emailVerified) {
+    throw new Error('ডিলিট করতে যাচাইকৃত অ্যাকাউন্টে লগইন থাকতে হবে।');
+  }
+  const safeId = sanitizeId(commentId);
+  const path = `comments/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'comments', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

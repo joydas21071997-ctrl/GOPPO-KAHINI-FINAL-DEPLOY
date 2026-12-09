@@ -104,6 +104,19 @@ export interface PlaybackProgress {
   updatedAt: string;
 }
 
+export interface StoryComment {
+  id: string;
+  storyId: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  userId: string;
+  authorName: string;
+  authorRole: 'listener' | 'admin';
+  text: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export type UserRole = 'listener' | 'editor' | 'admin';
 
 export type AdminPermission =

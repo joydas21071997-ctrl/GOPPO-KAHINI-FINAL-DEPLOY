@@ -76,6 +76,10 @@ if (isFirebaseConfigured) {
     void setPersistence(auth, browserLocalPersistence).catch(() => {});
   }
   storage = firebaseConfig.storageBucket ? getStorage(app) : null;
+  if (storage) {
+    storage.maxUploadRetryTime = 8000;
+    storage.maxOperationRetryTime = 8000;
+  }
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 }
@@ -254,6 +258,49 @@ export async function subscribeForegroundPushMessages(
   return onMessage(messaging, handler);
 }
 
+function inferStorageContentType(
+  file: File,
+  folder: 'audio' | 'video' | 'artwork',
+  ext: string,
+): string {
+  const raw = (file.type || '').trim().toLowerCase().split(';')[0].trim();
+  if (raw === 'image/jpg' || raw === 'image/pjpeg') return 'image/jpeg';
+  if (raw === 'audio/mp3' || raw === 'audio/x-mpeg' || raw === 'audio/x-mpeg-3' || raw === 'audio/mpeg3') {
+    return 'audio/mpeg';
+  }
+  if (raw === 'audio/x-m4a' || raw === 'audio/m4a') return 'audio/mp4';
+  if (raw === 'audio/wave') return 'audio/wav';
+  if (raw && raw !== 'application/octet-stream') return raw;
+
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'wav':
+      return 'audio/wav';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'webm':
+      return folder === 'audio' ? 'audio/webm' : 'video/webm';
+    case 'mp4':
+      return 'video/mp4';
+    case 'mov':
+      return 'video/quicktime';
+    case 'mkv':
+      return 'video/x-matroska';
+    default:
+      return folder === 'artwork' ? 'image/jpeg' : folder === 'video' ? 'video/mp4' : 'audio/mpeg';
+  }
+}
+
 export async function uploadMediaFileToFirebaseStorage(
   file: File,
   folder: 'audio' | 'video' | 'artwork',
@@ -276,24 +323,49 @@ export async function uploadMediaFileToFirebaseStorage(
   const rand = Math.random().toString(36).slice(2, 8);
   const storagePath = `stories/free/${folder}/${baseName}_${Date.now()}_${rand}.${ext}`;
   const storageRef = ref(storage, storagePath);
+  const normalizedMime = inferStorageContentType(file, folder, ext);
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let lastBytes = 0;
     const uploadTask = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || undefined,
+      contentType: normalizedMime,
       cacheControl: 'public, max-age=31536000',
     });
+
+    const stallTimer = window.setTimeout(() => {
+      if (!settled && lastBytes === 0) {
+        settled = true;
+        try {
+          uploadTask.cancel();
+        } catch {
+          // ignore cancel errors
+        }
+        reject(new Error('FIREBASE_STORAGE_TIMEOUT'));
+      }
+    }, 10000);
 
     uploadTask.on(
       'state_changed',
       (snapshot) => {
+        if (snapshot.bytesTransferred > lastBytes) {
+          lastBytes = snapshot.bytesTransferred;
+        }
         if (snapshot.totalBytes > 0 && onProgress) {
           onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
         }
       },
       (error) => {
-        reject(error);
+        window.clearTimeout(stallTimer);
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
       },
       async () => {
+        window.clearTimeout(stallTimer);
+        if (settled) return;
+        settled = true;
         try {
           const url = await getDownloadURL(uploadTask.snapshot.ref);
           resolve({ url, storagePath });

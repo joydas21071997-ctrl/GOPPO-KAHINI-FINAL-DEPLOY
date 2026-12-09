@@ -574,15 +574,51 @@ async function runPrerender() {
   const firestoreStories = await fetchPublishedStoriesFromFirestore();
   const defaultOgImage = `${SITE_ORIGIN}/assets/aistudio/Glossy_Red_Infinity_Ribbon_Logo_2028e914.png`;
 
-  const mergedById = new Map<string, StoryItem>();
-  for (const s of INITIAL_STORIES) {
-    if (s.publicationStatus === 'published') {
-      mergedById.set(s.id, s);
+  const stateFilePath = path.resolve(process.cwd(), '.goppo-data', 'platform-state-v2.json');
+  let localStories: StoryItem[] | null = null;
+  const deletedIds = new Set<string>();
+  try {
+    if (fs.existsSync(stateFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(stateFilePath, 'utf8')) as {
+        stories?: StoryItem[];
+        deletedStoryIds?: string[];
+      };
+      if (Array.isArray(parsed.deletedStoryIds)) {
+        for (const id of parsed.deletedStoryIds) {
+          if (typeof id === 'string' && id) deletedIds.add(id);
+        }
+      }
+      if (Array.isArray(parsed.stories)) {
+        localStories = parsed.stories;
+      }
     }
+  } catch {
+    // Ignore unreadable local state file during build
   }
-  for (const s of firestoreStories) {
-    if (s.publicationStatus === 'published') {
-      mergedById.set(s.id, s);
+
+  const mergedById = new Map<string, StoryItem>();
+  if (localStories !== null) {
+    for (const s of localStories) {
+      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+        mergedById.set(s.id, s);
+      }
+    }
+    for (const s of firestoreStories) {
+      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+        mergedById.set(s.id, s);
+      }
+    }
+  } else if (firestoreStories.length > 0) {
+    for (const s of firestoreStories) {
+      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+        mergedById.set(s.id, s);
+      }
+    }
+  } else {
+    for (const s of INITIAL_STORIES) {
+      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+        mergedById.set(s.id, s);
+      }
     }
   }
 

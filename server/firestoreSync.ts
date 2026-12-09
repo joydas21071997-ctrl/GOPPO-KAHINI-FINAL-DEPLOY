@@ -163,6 +163,8 @@ async function patchDoc(
   const token = await resolveAuthToken(preferredBearer);
   if (!baseUrl || !token) return false;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch(`${baseUrl}/${docPath}`, {
       method: 'PATCH',
@@ -171,10 +173,13 @@ async function patchDoc(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(toFirestoreDocument(payload)),
+      signal: controller.signal,
     });
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -183,14 +188,19 @@ async function deleteDoc(docPath: string, preferredBearer?: string): Promise<boo
   const token = await resolveAuthToken(preferredBearer);
   if (!baseUrl || !token) return false;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch(`${baseUrl}/${docPath}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     });
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -202,9 +212,12 @@ async function listCollectionDocs(
   const token = await resolveAuthToken(preferredBearer);
   if (!baseUrl || !token) return [];
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch(`${baseUrl}/${collectionName}?pageSize=100`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     });
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -219,6 +232,57 @@ async function listCollectionDocs(
     });
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function commitDocWithRequestTime(
+  docPath: string,
+  payload: Record<string, unknown>,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const { projectId, databaseId } = getFirebaseRuntimeConfig();
+  const baseUrl = getDocBaseUrl();
+  const token = await resolveAuthToken(preferredBearer);
+  if (!projectId || !baseUrl || !token) return false;
+
+  const fullDocName = `projects/${projectId}/databases/${databaseId || '(default)'}/documents/${docPath}`;
+  const cleanPayload: Record<string, unknown> = { ...payload };
+  delete cleanPayload.updatedAt;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}:commit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: fullDocName,
+              fields: toFirestoreDocument(cleanPayload).fields,
+            },
+            updateTransforms: [
+              {
+                fieldPath: 'updatedAt',
+                setToServerValue: 'REQUEST_TIME',
+              },
+            ],
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -227,12 +291,11 @@ export async function syncStoryToFirestoreRest(
   bearerToken?: string,
 ): Promise<void> {
   const docId = story.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  await patchDoc(
-    `stories/${encodeURIComponent(docId)}`,
+  await commitDocWithRequestTime(
+    `stories/${docId}`,
     {
       ...story,
       id: docId,
-      updatedAt: story.updatedAt || new Date().toISOString(),
     },
     bearerToken,
   );
@@ -241,9 +304,9 @@ export async function syncStoryToFirestoreRest(
 export async function deleteStoryFromFirestoreRest(
   storyId: string,
   bearerToken?: string,
-): Promise<void> {
+): Promise<boolean> {
   const docId = storyId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  await deleteDoc(`stories/${encodeURIComponent(docId)}`, bearerToken);
+  return deleteDoc(`stories/${encodeURIComponent(docId)}`, bearerToken);
 }
 
 export async function syncCategoryToFirestoreRest(
@@ -252,13 +315,12 @@ export async function syncCategoryToFirestoreRest(
   actorUid: string,
   bearerToken?: string,
 ): Promise<void> {
-  await patchDoc(
-    `categories/${encodeURIComponent(categoryId)}`,
+  await commitDocWithRequestTime(
+    `categories/${categoryId}`,
     {
       id: categoryId,
       enabledByAdmin,
       updatedBy: actorUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'system',
-      updatedAt: new Date().toISOString(),
     },
     bearerToken,
   );
@@ -269,8 +331,8 @@ export async function syncEditorToFirestoreRest(
   bearerToken?: string,
 ): Promise<void> {
   if (!grant.uid || !/^[a-zA-Z0-9_-]+$/.test(grant.uid)) return;
-  await patchDoc(
-    `editors/${encodeURIComponent(grant.uid)}`,
+  await commitDocWithRequestTime(
+    `editors/${grant.uid}`,
     {
       uid: grant.uid,
       email: grant.email,
@@ -278,7 +340,6 @@ export async function syncEditorToFirestoreRest(
       role: 'editor',
       permissions: grant.permissions,
       grantedBy: grant.grantedBy,
-      updatedAt: grant.updatedAt || new Date().toISOString(),
     },
     bearerToken,
   );

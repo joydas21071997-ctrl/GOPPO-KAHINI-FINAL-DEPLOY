@@ -22,6 +22,7 @@ interface StoryCarouselProps {
   onOpenDetails: (storyId: string) => void;
   onBuyTicket: (story: StoryItem) => void;
   onPlayTrailer: (story: StoryItem) => void;
+  onShare?: (story: StoryItem) => void;
 }
 
 export const StoryCarousel: React.FC<StoryCarouselProps> = ({
@@ -36,6 +37,7 @@ export const StoryCarousel: React.FC<StoryCarouselProps> = ({
   onOpenDetails,
   onBuyTicket,
   onPlayTrailer,
+  onShare,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -133,6 +135,7 @@ export const StoryCarousel: React.FC<StoryCarouselProps> = ({
                 onOpenDetails={onOpenDetails}
                 onBuyTicket={onBuyTicket}
                 onPlayTrailer={onPlayTrailer}
+                onShare={onShare}
               />
             </div>
           );

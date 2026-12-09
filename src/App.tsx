@@ -335,7 +335,7 @@ export default function App() {
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
           const data = (await res.json()) as BootstrapPayload;
-          if (data.stories && data.stories.length > 0) storiesData = data.stories;
+          if (Array.isArray(data.stories)) storiesData = data.stories;
           if (data.categories) categoriesData = data.categories;
           if (data.nPassMonthlyPriceInr) nPassPrice = data.nPassMonthlyPriceInr;
           setSandboxModeEnabled(Boolean(data.sandboxModeEnabled));
@@ -364,8 +364,12 @@ export default function App() {
                 const d = docSnap.data() as StoryItem;
                 if (d && d.id && d.title) cloudStories.push(d);
               });
-              if (cloudStories.length > 0) {
-                storiesData = cloudStories;
+              storiesData = cloudStories;
+            } else {
+              // If catalog categories exist in Firestore, demo stories were deliberately removed
+              const catsSnap = await getDocs(collection(db, 'categories')).catch(() => null);
+              if (catsSnap && !catsSnap.empty) {
+                storiesData = [];
               }
             }
           } catch {
@@ -1325,6 +1329,7 @@ export default function App() {
                     }}
                     onBuyTicket={handleBuyTicket}
                     onPlayTrailer={handlePlayTrailer}
+                    onShare={(s) => setHeroShareStory(s)}
                   />
                 ))}
               </div>
@@ -1533,6 +1538,7 @@ export default function App() {
                   onOpenDetails={(storyId) => navigateTo({ view: 'story', storyId })}
                   onBuyTicket={handleBuyTicket}
                   onPlayTrailer={handlePlayTrailer}
+                  onShare={(s) => setHeroShareStory(s)}
                 />
 
                 {/* Home Ad Slot 2: Middle (Between Popular Audio & Remaining Series) */}
@@ -1555,6 +1561,7 @@ export default function App() {
                   onOpenDetails={(storyId) => navigateTo({ view: 'story', storyId })}
                   onBuyTicket={handleBuyTicket}
                   onPlayTrailer={handlePlayTrailer}
+                  onShare={(s) => setHeroShareStory(s)}
                 />
 
                 {/* 5. Consolidated Free Stories & Free Trailer Previews */}
@@ -1571,6 +1578,7 @@ export default function App() {
                     onOpenDetails={(storyId) => navigateTo({ view: 'story', storyId })}
                     onBuyTicket={handleBuyTicket}
                     onPlayTrailer={handlePlayTrailer}
+                    onShare={(s) => setHeroShareStory(s)}
                   />
                 ) : (
                   <section className="space-y-3.5 rounded-2xl bg-gradient-to-b from-[#0E1614]/85 via-[#0B1110]/85 to-[#090B0B]/85 border border-emerald-500/20 p-4 sm:p-5 shadow-lg shadow-black/40">
@@ -1668,6 +1676,7 @@ export default function App() {
                   onOpenDetails={(storyId) => navigateTo({ view: 'story', storyId })}
                   onBuyTicket={handleBuyTicket}
                   onPlayTrailer={handlePlayTrailer}
+                  onShare={(s) => setHeroShareStory(s)}
                 />
 
                 {/* 7. Reserved Empty Slot: Short Films (Hidden until uploaded from Admin) */}
@@ -1682,6 +1691,7 @@ export default function App() {
                   onOpenDetails={(storyId) => navigateTo({ view: 'story', storyId })}
                   onBuyTicket={handleBuyTicket}
                   onPlayTrailer={handlePlayTrailer}
+                  onShare={(s) => setHeroShareStory(s)}
                 />
               </div>
             )}
@@ -1815,6 +1825,7 @@ export default function App() {
                         }
                         onBuyTicket={handleBuyTicket}
                         onPlayTrailer={handlePlayTrailer}
+                        onShare={(s) => setHeroShareStory(s)}
                       />
                     ))}
                   </div>
@@ -1868,6 +1879,7 @@ export default function App() {
                   onPlayEpisode={(s, ep) => handlePlayEpisode(s, ep, 0)}
                   onEpisodeComplete={handleEpisodeComplete}
                   onBuyTicket={handleBuyTicket}
+                  onRequireLogin={() => navigateTo({ view: 'library', initialTab: 'profile' })}
                 />
               );
             })()}
@@ -1919,6 +1931,7 @@ export default function App() {
                   onPlayEpisode={(s, ep) => handlePlayEpisode(s, ep, 0)}
                   onEpisodeComplete={handleEpisodeComplete}
                   onBuyTicket={handleBuyTicket}
+                  onRequireLogin={() => navigateTo({ view: 'library', initialTab: 'profile' })}
                 />
               );
             })()}
@@ -2062,7 +2075,7 @@ export default function App() {
             })
               .then((r) => (r.ok ? r.json() : null))
               .then((data: BootstrapPayload | null) => {
-                if (data?.stories && data.stories.length > 0) {
+                if (Array.isArray(data?.stories)) {
                   setStories(data.stories);
                 }
               })

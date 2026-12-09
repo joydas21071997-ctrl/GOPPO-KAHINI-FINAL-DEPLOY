@@ -106,15 +106,12 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       const rawVideo = isTrailer ? track.story.trailerVideoUrl : track.episode?.videoUrl;
 
       const audioNeedsAuth =
-        !isTrailer &&
-        ((!isFree && (!rawAudio || (rawAudio.startsWith('/api/uploads/') && !rawAudio.includes('mt=')))) ||
-          (Boolean(rawAudio) && rawAudio!.startsWith('/api/uploads/') && !rawAudio!.includes('mt=')));
+        Boolean(rawAudio) && rawAudio!.startsWith('/api/uploads/') && !rawAudio!.includes('mt=')
+          ? true
+          : !isTrailer && !isFree && !rawAudio;
 
       const videoNeedsAuth =
-        Boolean(rawVideo) &&
-        !isTrailer &&
-        rawVideo!.startsWith('/api/uploads/') &&
-        !rawVideo!.includes('mt=');
+        Boolean(rawVideo) && rawVideo!.startsWith('/api/uploads/') && !rawVideo!.includes('mt=');
 
       let nextAudio =
         rawAudio ||
@@ -133,8 +130,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             },
             body: JSON.stringify({
               storyId: track.story.id,
-              episodeId: track.episode?.id,
-              isTrailer: false,
+              episodeId: isTrailer ? undefined : track.episode?.id,
+              isTrailer,
               mediaKind: 'audio',
             }),
           });
@@ -157,8 +154,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             },
             body: JSON.stringify({
               storyId: track.story.id,
-              episodeId: track.episode?.id,
-              isTrailer: false,
+              episodeId: isTrailer ? undefined : track.episode?.id,
+              isTrailer,
               mediaKind: 'video',
             }),
           });
@@ -324,6 +321,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         ref={audioRef}
         src={audioSrc}
         preload="none"
+        controlsList="nodownload noplaybackrate"
+        onContextMenu={(e) => e.preventDefault()}
         onPlay={() => {
           setPlaying(true);
           onPlayingStateChange(true);
@@ -421,11 +420,17 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             {/* Center Artwork or Video Player */}
             <div className="my-6 flex flex-col items-center text-center space-y-5 w-full">
               {activeVideoSrc ? (
-                <div className="w-full max-w-2xl aspect-video rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl bg-black">
+                <div
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full max-w-2xl aspect-video rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl bg-black select-none"
+                >
                   <video
                     controls
+                    controlsList="nodownload noplaybackrate"
+                    disablePictureInPicture
                     autoPlay
                     playsInline
+                    onContextMenu={(e) => e.preventDefault()}
                     src={activeVideoSrc}
                     onEnded={() => {
                       if (!track.isTrailer && track.episode && completedTrackRef.current !== trackId) {
