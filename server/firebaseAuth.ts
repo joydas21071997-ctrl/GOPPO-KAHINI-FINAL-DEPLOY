@@ -176,6 +176,7 @@ export function isEnvProvisionedOwner(verified: VerifiedFirebaseToken): boolean 
   }
 
   const allowedEmails = new Set([
+    'joydas.21071997@gmail.com',
     ...Array.from(parseCsvEnv(process.env.OWNER_ADMIN_EMAILS)).map((e) => e.toLowerCase()),
     ...Array.from(parseCsvEnv(process.env.ADMIN_EMAIL)).map((e) => e.toLowerCase()),
   ]);
