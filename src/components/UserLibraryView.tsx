@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   CheckCircle2,
   Clock,
   Eye,
@@ -25,14 +27,32 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { auth, googleProvider, isFirebaseConfigured } from '../firebase';
 import {
+  auth,
+  getBrowserNotificationState,
+  getExistingFcmTokenIfGranted,
+  googleProvider,
+  isFirebaseConfigured,
+  requestAndGenerateFcmToken,
+  unsubscribeFcmTokenFromBrowser,
+} from '../firebase';
+import {
+  deleteFcmTokenFromFirestore,
   ensureBootstrappedAdminDoc,
   formatFirebaseAuthError,
   hydrateClientUserFromFirestore,
   isEmbeddedIframe,
+  saveFcmTokenToFirestore,
   syncUserAccountToFirestore,
 } from '../services/firestoreService';
+import {
+  ACTIVE_FCM_TOKEN_KEY,
+  getStoredNotificationChoice,
+  NOTIFICATION_CHOICE_EVENT,
+  PENDING_FCM_TOKEN_KEY,
+  setStoredNotificationChoice,
+  type StoredNotificationChoice,
+} from './NotificationPermissionModal';
 import type {
   Episode,
   Language,
@@ -136,6 +156,21 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   const [emailVerifiedStatus, setEmailVerifiedStatus] = useState<boolean>(
     () => auth?.currentUser?.emailVerified ?? true,
   );
+  const [notifChoice, setNotifChoice] = useState<StoredNotificationChoice>(() =>
+    getStoredNotificationChoice(),
+  );
+  const [notifPermState, setNotifPermState] = useState(() => getBrowserNotificationState());
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifStatusMsg, setNotifStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const syncNotifState = () => {
+      setNotifChoice(getStoredNotificationChoice());
+      setNotifPermState(getBrowserNotificationState());
+    };
+    window.addEventListener(NOTIFICATION_CHOICE_EVENT, syncNotifState);
+    return () => window.removeEventListener(NOTIFICATION_CHOICE_EVENT, syncNotifState);
+  }, []);
 
   useEffect(() => {
     const normalized = normalizeTab(initialTab);
@@ -147,6 +182,117 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   useEffect(() => {
     setEmailVerifiedStatus(auth?.currentUser ? auth.currentUser.emailVerified : true);
   }, [user]);
+
+  const isNotificationsActive =
+    notifPermState.supported &&
+    notifPermState.permission === 'granted' &&
+    notifChoice !== 'denied';
+
+  const handleToggleUserNotifications = async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setNotifStatusMsg(null);
+    try {
+      if (isNotificationsActive) {
+        let activeTok: string | null = null;
+        try {
+          activeTok = localStorage.getItem(ACTIVE_FCM_TOKEN_KEY);
+        } catch {
+          // Ignore
+        }
+        if (!activeTok) {
+          activeTok = await getExistingFcmTokenIfGranted().catch(() => null);
+        }
+        if (activeTok && auth?.currentUser?.uid) {
+          await deleteFcmTokenFromFirestore(auth.currentUser.uid, activeTok).catch(() => {});
+          const freshIdToken = await auth.currentUser.getIdToken().catch(() => null);
+          if (freshIdToken) {
+            await fetch('/api/notifications/token', {
+              method: 'DELETE',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${freshIdToken}`,
+              },
+              body: JSON.stringify({ token: activeTok }),
+            }).catch(() => {});
+          }
+        }
+        await unsubscribeFcmTokenFromBrowser().catch(() => {});
+        try {
+          localStorage.removeItem(ACTIVE_FCM_TOKEN_KEY);
+          localStorage.removeItem(PENDING_FCM_TOKEN_KEY);
+        } catch {
+          // Ignore
+        }
+        setStoredNotificationChoice('denied');
+        setNotifChoice('denied');
+        setNotifPermState(getBrowserNotificationState());
+        setNotifStatusMsg(
+          language === 'hi'
+            ? 'नई कहानियों के नोटिफिकेशन बंद कर दिए गए हैं।'
+            : 'নতুন গল্পের নোটিফিকেশন বন্ধ করা হয়েছে।',
+        );
+      } else {
+        const res = await requestAndGenerateFcmToken();
+        setNotifPermState(getBrowserNotificationState());
+        if (res.token) {
+          setStoredNotificationChoice('accepted');
+          setNotifChoice('accepted');
+          try {
+            localStorage.setItem(ACTIVE_FCM_TOKEN_KEY, res.token);
+            localStorage.removeItem(PENDING_FCM_TOKEN_KEY);
+          } catch {
+            // Ignore
+          }
+          if (auth?.currentUser?.uid && auth.currentUser.emailVerified) {
+            await saveFcmTokenToFirestore(auth.currentUser.uid, res.token, language).catch(() => {});
+          }
+          const freshIdToken = auth?.currentUser
+            ? await auth.currentUser.getIdToken().catch(() => null)
+            : null;
+          if (freshIdToken) {
+            await fetch('/api/notifications/token', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${freshIdToken}`,
+              },
+              body: JSON.stringify({ token: res.token, platform: 'web', language }),
+            }).catch(() => {});
+          }
+          setNotifStatusMsg(
+            language === 'hi'
+              ? 'नोटिफिकेशन चालू हो गए! अब नई कहानी आते ही सूचना मिलेगी।'
+              : 'নোটিফিকেশন চালু হয়েছে! এখন নতুন গল্প প্রকাশিত হলেই আপডেট পাবেন।',
+          );
+        } else if (res.permission === 'granted' && res.error === 'VAPID_KEY_NOT_CONFIGURED') {
+          setStoredNotificationChoice('accepted');
+          setNotifChoice('accepted');
+          setNotifStatusMsg(
+            language === 'hi'
+              ? 'ब्राउज़र अनुमति चालू है।'
+              : 'ব্রাউজার নোটিফিকেশন অনুমতি চালু রয়েছে।',
+          );
+        } else if (res.permission === 'denied') {
+          setStoredNotificationChoice('denied');
+          setNotifChoice('denied');
+          setNotifStatusMsg(
+            language === 'hi'
+              ? 'आपके ब्राउज़र ने नोटिफिकेशन ब्लॉक किए हैं — एड्रेस बार के लॉक आइकन से Allow चुनें।'
+              : 'ব্রাউজারে নোটিফিকেশন ব্লক করা রয়েছে — অ্যাড্রেস বারের লক আইকন থেকে Allow চালু করুন।',
+          );
+        } else {
+          setNotifStatusMsg(
+            language === 'hi'
+              ? 'इस ब्राउज़र में वेब पुश उपलब्ध नहीं है।'
+              : 'এই ব্রাউজারে ওয়েব পুশ নোটিফিকেশন চালু করা যায়নি।',
+          );
+        }
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
 
   const completeFirebaseUserSession = async (
     fbUser: User,
@@ -864,13 +1010,57 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between py-2">
+                    <div className="flex items-center justify-between py-2 border-b border-white/[0.04]">
                       <span className="text-[#A69E95]">{t.library.tabPurchased}</span>
                       <span className="font-mono-num font-semibold text-[#EF4444]">
                         {user.purchasedStoryIds.length}{' '}
                         <Ticket className="inline h-3.5 w-3.5 ml-1" />
                       </span>
                     </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+                      <div>
+                        <span className="text-[#A69E95] block">
+                          {language === 'hi' ? 'नई कहानी नोटिफिकेशन' : 'নতুন গল্পের নোটিফিকেশন'}
+                        </span>
+                        <span className="text-[11px] text-[#7D7670]">
+                          {isNotificationsActive
+                            ? language === 'hi'
+                              ? 'सक्रिय (नई कहानियों की सूचना मिलेगी)'
+                              : 'সক্রিয় (নতুন গল্প প্রকাশের আপডেট পাবেন)'
+                            : language === 'hi'
+                              ? 'बंद है'
+                              : 'বন্ধ রয়েছে'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={notifBusy || !notifPermState.supported}
+                        onClick={() => void handleToggleUserNotifications()}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 ${
+                          isNotificationsActive
+                            ? 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.12] text-[#D1C5C5]'
+                            : 'bg-red-500/15 hover:bg-red-500/25 border-red-500/35 text-red-300'
+                        }`}
+                      >
+                        {isNotificationsActive ? (
+                          <>
+                            <BellOff className="h-3.5 w-3.5" />
+                            <span>{language === 'hi' ? 'बंद करें' : 'বন্ধ করুন'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bell className="h-3.5 w-3.5" />
+                            <span>{language === 'hi' ? 'चालू करें' : 'চালু করুন'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {notifStatusMsg && (
+                      <p className="text-xs text-emerald-300 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-3 py-2">
+                        {notifStatusMsg}
+                      </p>
+                    )}
                   </div>
 
                   <button

@@ -99,6 +99,7 @@ import type {
   UserProfile,
 } from '../types/content';
 import { createDefaultAdSettings, normalizeAdSettings } from '../utils/adConfig';
+import { getStoryPath } from '../utils/routes';
 import { INITIAL_STORIES } from '../../server/catalogSeed';
 import { ArtworkImage } from './ArtworkImage';
 
@@ -409,8 +410,14 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   const [pushTargetEmail, setPushTargetEmail] = useState('');
   const [pushTargetUid, setPushTargetUid] = useState('');
   const [pushLink, setPushLink] = useState('/');
+  const [pushImageUrl, setPushImageUrl] = useState('');
+  const [pushStoryId, setPushStoryId] = useState('');
+  const [pushSelectedStoryId, setPushSelectedStoryId] = useState('');
+  const [pushTargetLanguage, setPushTargetLanguage] = useState<'all' | 'bn' | 'hi'>('all');
+  const [notifySubscribersOnPublish, setNotifySubscribersOnPublish] = useState<boolean>(true);
+  const [publishNotifyTargetLang, setPublishNotifyTargetLang] = useState<'all' | 'bn' | 'hi'>('all');
   const [pushTokenSummary, setPushTokenSummary] = useState<
-    Array<{ uid: string; tokenId: string; tokenPreview: string; platform: string; updatedAt: string }>
+    Array<{ uid: string; tokenId: string; tokenPreview: string; platform: string; language?: Language; updatedAt: string }>
   >([]);
   const [pushDispatchResult, setPushDispatchResult] = useState<string | null>(null);
 
@@ -1136,6 +1143,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setFormPrice(s.ticketPriceInr);
     setFormAccessPolicy(s.accessPolicy);
     setFormPubStatus(s.publicationStatus);
+    setNotifySubscribersOnPublish(s.publicationStatus !== 'published');
+    setPublishNotifyTargetLang('all');
     setFormIsFeaturedHero(Boolean(s.isFeaturedHero));
     setTrailerAudioUrl(s.trailerAudioUrl || '');
     setTrailerVideoUrl(s.trailerVideoUrl || '');
@@ -1281,6 +1290,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setFormPrice(9);
     setFormAccessPolicy('ticket_only');
     setFormPubStatus('published');
+    setNotifySubscribersOnPublish(true);
+    setPublishNotifyTargetLang('all');
     setFormIsFeaturedHero(false);
     setTrailerAudioUrl('');
     setTrailerVideoUrl('');
@@ -1502,7 +1513,63 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         setFormPubStatus('draft');
         setStatusBanner('গল্প ও পর্বসমূহ ড্রাফট হিসেবে সরাসরি Firestore-এ সংরক্ষিত হয়েছে!');
       } else {
-        setStatusBanner('গল্প ও সব পর্ব সফলভাবে সরাসরি Firestore-এ প্রকাশিত হয়েছে!');
+        let publishBanner = 'গল্প ও সব পর্ব সফলভাবে সরাসরি Firestore-এ প্রকাশিত হয়েছে!';
+        if (notifySubscribersOnPublish && isOwnerAdmin) {
+          const freshToken = await getFreshAuthToken();
+          if (freshToken) {
+            try {
+              const storyPath = getStoryPath(newStoryItem);
+              const resolvedHttpsCover =
+                finalCoverArt.startsWith('https://')
+                  ? finalCoverArt
+                  : typeof window !== 'undefined' &&
+                      window.location.origin.startsWith('https://') &&
+                      finalCoverArt.startsWith('/')
+                    ? `${window.location.origin}${finalCoverArt}`
+                    : undefined;
+              const notifTitle =
+                newStoryItem.language === 'hi'
+                  ? `नई कहानी: ${effectiveTitle}`
+                  : `নতুন গল্প: ${effectiveTitle}`;
+              const notifBody =
+                newStoryItem.language === 'hi'
+                  ? `${newStoryItem.writer} • ${effectiveGenre}${newStoryItem.subtitle ? ` — ${newStoryItem.subtitle}` : ' — अभी सुनें Goppo Kahini पर!'}`
+                  : `${newStoryItem.writer} • ${effectiveGenre}${newStoryItem.subtitle ? ` — ${newStoryItem.subtitle}` : ' — এখনই শুনুন Goppo Kahini-তে!'}`;
+
+              const notifRes = await fetch('/api/admin/notifications/send', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${freshToken}`,
+                },
+                body: JSON.stringify({
+                  title: notifTitle,
+                  body: notifBody,
+                  link: storyPath,
+                  imageUrl: resolvedHttpsCover,
+                  storyId,
+                  targetLanguage: publishNotifyTargetLang,
+                }),
+              });
+              const notifContentType = notifRes.headers.get('content-type') || '';
+              if (notifContentType.includes('application/json')) {
+                const notifData = await notifRes.json();
+                if (notifRes.ok) {
+                  if (notifData.targetCount > 0) {
+                    publishBanner += ` (পুশ নোটিফিকেশন: ${notifData.sentCount}/${notifData.targetCount}টি ডিভাইসে পাঠানো হয়েছে)`;
+                  } else {
+                    publishBanner += ' (নোটিফিকেশন পাঠানোর মতো কোনো সাবস্ক্রাইবার টোকেন এখনো পাওয়া যায়নি)';
+                  }
+                } else {
+                  publishBanner += ` (পুশ সতর্কতা: ${notifData.error || 'পাঠানো যায়নি'})`;
+                }
+              }
+            } catch {
+              publishBanner += ' (গল্প প্রকাশিত হয়েছে, তবে পুশ সার্ভারে সংযোগ করা যায়নি)';
+            }
+          }
+        }
+        setStatusBanner(publishBanner);
         resetForm();
         setActiveTab('catalog');
       }
@@ -3933,6 +4000,40 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
               </div>
             )}
 
+            {isOwnerAdmin && (
+              <div className="p-3.5 rounded-xl bg-white/[0.025] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={notifySubscribersOnPublish}
+                    onChange={(e) => setNotifySubscribersOnPublish(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#0B090E] text-[#EF4444] accent-[#EF4444] cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs text-[#F5F2EB] leading-relaxed">
+                    <span className="font-semibold block">
+                      প্রকাশ করার সাথে সাথে নতুন গল্পের পুশ নোটিফিকেশন পাঠান
+                    </span>
+                    <span className="text-[11px] text-[#A69E95]">
+                      যারা নোটিফিকেশনে অনুমতি দিয়েছেন, তাদের কাছে এই গল্পের সরাসরি লিংকসহ অ্যালার্ট পৌঁছে যাবে।
+                    </span>
+                  </span>
+                </label>
+
+                {notifySubscribersOnPublish && (
+                  <select
+                    value={publishNotifyTargetLang}
+                    onChange={(e) => setPublishNotifyTargetLang(e.target.value as 'all' | 'bn' | 'hi')}
+                    aria-label="Notification Target Language"
+                    className="h-9 px-3 rounded-lg bg-black/40 border border-white/[0.12] text-xs font-semibold text-[#F5F2EB] shrink-0"
+                  >
+                    <option value="all" className="bg-[#1F0B0B]">সব সাবস্ক্রাইবার (All)</option>
+                    <option value="bn" className="bg-[#1F0B0B]">শুধু বাংলা শ্রোতা (BN)</option>
+                    <option value="hi" className="bg-[#1F0B0B]">শুধু হিন্দি শ্রোতা (HI)</option>
+                  </select>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row items-stretch gap-3 pt-2">
               <button
                 type="button"
@@ -5291,7 +5392,11 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   Web Push নোটিফিকেশন (FCM + Firebase Admin SDK)
                 </h3>
                 <p className="text-xs text-[#A69E95]">
-                  VAPID Key স্ট্যাটাস: {firebaseMeta.vapidConfigured ? 'যুক্ত (VITE_FIREBASE_VAPID_KEY)' : 'অনির্ধারিত'} · নির্দিষ্ট টেস্ট অ্যাকাউন্ট বা সব সাবস্ক্রাইবারকে পুশ নোটিফিকেশন পাঠান।
+                  VAPID Key স্ট্যাটাস:{' '}
+                  <span className={firebaseMeta.vapidConfigured ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                    {firebaseMeta.vapidConfigured ? 'যুক্ত (VITE_FIREBASE_VAPID_KEY)' : 'অনির্ধারিত'}
+                  </span>{' '}
+                  · নতুন গল্প প্রকাশের সাথে সাথে বা ম্যানুয়ালি যেকোনো গল্পের নোটিফিকেশন পাঠান।
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -5304,18 +5409,23 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                       const res = await requestAndGenerateFcmToken();
                       if (res.token && auth?.currentUser?.uid) {
                         await saveFcmTokenToFirestore(auth.currentUser.uid, res.token, 'bn').catch(() => {});
-                        if (authToken) {
+                        const freshToken = await getFreshAuthToken();
+                        if (freshToken) {
                           await fetch('/api/notifications/token', {
                             method: 'POST',
                             headers: {
                               'Content-Type': 'application/json',
-                              Authorization: `Bearer ${authToken}`,
+                              Authorization: `Bearer ${freshToken}`,
                             },
                             body: JSON.stringify({ token: res.token, platform: 'web', language: 'bn' }),
                           }).catch(() => {});
                         }
                         setPushTargetUid(auth.currentUser.uid);
                         setPushDispatchResult(`বর্তমান ব্রাউজার টোকেন সংরক্ষিত হয়েছে (UID: ${auth.currentUser.uid})।`);
+                      } else if (res.error === 'VAPID_KEY_NOT_CONFIGURED') {
+                        setPushDispatchResult(
+                          'ব্রাউজার অনুমতি পাওয়া গেছে, কিন্তু পুশ টোকেন তৈরির জন্য এনভায়রনমেন্টে VITE_FIREBASE_VAPID_KEY সেট করা নেই।',
+                        );
                       } else {
                         setPushDispatchResult(`টোকেন তৈরি হয়নি: ${res.error || res.permission}`);
                       }
@@ -5330,13 +5440,17 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !authToken}
+                  disabled={busy}
                   onClick={async () => {
-                    if (!authToken) return;
+                    const freshToken = await getFreshAuthToken();
+                    if (!freshToken) {
+                      setPushDispatchResult('অনুগ্রহ করে আগে সাইন ইন করুন।');
+                      return;
+                    }
                     setBusy(true);
                     try {
                       const resp = await fetch('/api/admin/notifications/tokens', {
-                        headers: { Authorization: `Bearer ${authToken}` },
+                        headers: { Authorization: `Bearer ${freshToken}` },
                       });
                       const data = await resp.json();
                       if (resp.ok) {
@@ -5355,6 +5469,66 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   <span>সাবস্ক্রাইবার দেখুন</span>
                 </button>
               </div>
+            </div>
+
+            {!firebaseMeta.vapidConfigured && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+                <span>
+                  ব্যাকগ্রাউন্ড ওয়েব পুশ টোকেন জেনারেট করতে Firebase Console → Project Settings → Cloud Messaging → Web Push certificates থেকে পাওয়া key-টি <code className="font-mono text-amber-100">VITE_FIREBASE_VAPID_KEY</code> হিসেবে সেট করুন।
+                </span>
+              </div>
+            )}
+
+            {/* Published Story Auto-Fill Selector for New Story Notification */}
+            <div className="p-3 rounded-xl bg-black/30 border border-white/[0.08] space-y-2 text-xs">
+              <label className="text-[#D1C5C5] font-semibold block">
+                প্রকাশিত গল্প থেকে অটো-ফিল করুন (New Story Notification Preset)
+              </label>
+              <select
+                value={pushSelectedStoryId}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  setPushSelectedStoryId(sid);
+                  const chosen = stories.find((st) => st.id === sid);
+                  if (!chosen) {
+                    setPushStoryId('');
+                    return;
+                  }
+                  setPushStoryId(chosen.id);
+                  setPushTitle(
+                    chosen.language === 'hi'
+                      ? `नई कहानी: ${chosen.title}`
+                      : `নতুন গল্প: ${chosen.title}`,
+                  );
+                  setPushBody(
+                    chosen.language === 'hi'
+                      ? `${chosen.writer} • ${chosen.genre}${chosen.subtitle ? ` — ${chosen.subtitle}` : ' — अभी सुनें!'}`
+                      : `${chosen.writer} • ${chosen.genre}${chosen.subtitle ? ` — ${chosen.subtitle}` : ' — এখনই শুনুন!'}`,
+                  );
+                  setPushLink(getStoryPath(chosen));
+                  setPushTargetLanguage(chosen.language === 'hi' ? 'hi' : 'bn');
+                  setPushImageUrl(
+                    chosen.coverArt?.startsWith('https://')
+                      ? chosen.coverArt
+                      : typeof window !== 'undefined' &&
+                          window.location.origin.startsWith('https://') &&
+                          chosen.coverArt?.startsWith('/')
+                        ? `${window.location.origin}${chosen.coverArt}`
+                        : '',
+                  );
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[#0B090E] border border-white/[0.12] text-[#F5F2EB]"
+              >
+                <option value="">-- যেকোনো প্রকাশিত গল্প সিলেক্ট করুন (ঐচ্ছিক) --</option>
+                {stories
+                  .filter((st) => st.publicationStatus === 'published')
+                  .map((st) => (
+                    <option key={st.id} value={st.id}>
+                      [{st.language.toUpperCase()}] {st.title} — {st.writer}
+                    </option>
+                  ))}
+              </select>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -5393,7 +5567,29 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   type="text"
                   value={pushLink}
                   onChange={(e) => setPushLink(e.target.value)}
-                  placeholder="/stories"
+                  placeholder="/story/..."
+                  className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-[#F5F2EB] font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[#A69E95] block">লক্ষ্য ভাষা (Audience Language)</label>
+                <select
+                  value={pushTargetLanguage}
+                  onChange={(e) => setPushTargetLanguage(e.target.value as 'all' | 'bn' | 'hi')}
+                  className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-[#F5F2EB]"
+                >
+                  <option value="all" className="bg-[#1F0B0B]">সব সাবস্ক্রাইবার (All)</option>
+                  <option value="bn" className="bg-[#1F0B0B]">শুধু বাংলা সাবস্ক্রাইবার (BN)</option>
+                  <option value="hi" className="bg-[#1F0B0B]">শুধু হিন্দি সাবস্ক্রাইবার (HI)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[#A69E95] block">পোস্টার ছবি HTTPS URL (ঐচ্ছিক)</label>
+                <input
+                  type="url"
+                  value={pushImageUrl}
+                  onChange={(e) => setPushImageUrl(e.target.value)}
+                  placeholder="https://..."
                   className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-[#F5F2EB] font-mono"
                 />
               </div>
@@ -5411,9 +5607,13 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={busy || !authToken}
+                disabled={busy}
                 onClick={async () => {
-                  if (!authToken) return;
+                  const freshToken = await getFreshAuthToken();
+                  if (!freshToken) {
+                    setPushDispatchResult('অনুগ্রহ করে আগে সাইন ইন করুন।');
+                    return;
+                  }
                   setBusy(true);
                   setPushDispatchResult(null);
                   try {
@@ -5421,14 +5621,17 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                       method: 'POST',
                       headers: {
                         'Content-Type': 'application/json',
-                        Authorization: `Bearer ${authToken}`,
+                        Authorization: `Bearer ${freshToken}`,
                       },
                       body: JSON.stringify({
                         title: pushTitle,
                         body: pushBody,
                         targetEmail: pushTargetEmail.trim() || undefined,
                         targetUid: pushTargetUid.trim() || undefined,
+                        targetLanguage: pushTargetLanguage,
                         link: pushLink.trim() || '/',
+                        imageUrl: pushImageUrl.trim() || undefined,
+                        storyId: pushStoryId.trim() || undefined,
                       }),
                     });
                     const data = await resp.json();
@@ -5470,7 +5673,9 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                       UID: {item.uid}
                     </button>
                     <span className="font-mono text-[#8C847C]">{item.tokenPreview}</span>
-                    <span className="text-[#8C847C]">{item.platform}</span>
+                    <span className="text-[#8C847C]">
+                      {item.platform}{item.language ? ` · ${item.language.toUpperCase()}` : ''}
+                    </span>
                   </div>
                 ))}
               </div>

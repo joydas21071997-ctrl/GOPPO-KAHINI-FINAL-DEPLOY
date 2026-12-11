@@ -1288,6 +1288,7 @@ export default function App() {
         language={language}
         user={user}
         authToken={authToken}
+        ready={!showSplash}
         onNavigateUrl={(targetPath) => {
           const [pathname, searchPart] = targetPath.split('?');
           const parsed = parseLocationToRoute(

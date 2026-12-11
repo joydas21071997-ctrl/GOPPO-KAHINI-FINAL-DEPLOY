@@ -28,6 +28,7 @@ export interface SendPushInput {
   targetUid?: string;
   targetEmail?: string;
   targetToken?: string;
+  targetLanguage?: 'all' | Language;
   title: string;
   body: string;
   link?: string;
@@ -189,6 +190,28 @@ function sanitizeNotificationLink(raw?: string): string {
     // Fallback to home
   }
   return '/';
+}
+
+function sanitizeNotificationImageUrl(raw?: string): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString().slice(0, 1000);
+    }
+  } catch {
+    // Omit non-URL or relative preset keys safely so FCM never throws invalid-payload
+  }
+  return undefined;
+}
+
+function sanitizeStoryId(raw?: string): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || !/^[a-zA-Z0-9_-]{1,128}$/.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 const INVALID_TOKEN_CODES = new Set([
@@ -393,6 +416,8 @@ export function createFcmNotificationService(options: {
       throw new Error('Notification title and body are required.');
     }
     const link = sanitizeNotificationLink(input.link);
+    const safeImageUrl = sanitizeNotificationImageUrl(input.imageUrl);
+    const safeStoryId = sanitizeStoryId(input.storyId);
 
     let targets: StoredFcmTokenRecord[] = [];
     const warnings: string[] = [];
@@ -421,6 +446,9 @@ export function createFcmNotificationService(options: {
       }
     } else {
       targets = await collectAllTokens();
+      if (input.targetLanguage === 'bn' || input.targetLanguage === 'hi') {
+        targets = targets.filter((rec) => rec.language === input.targetLanguage);
+      }
     }
 
     if (targets.length === 0) {
@@ -461,13 +489,14 @@ export function createFcmNotificationService(options: {
         notification: {
           title,
           body,
-          ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
+          ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
         },
         data: {
           title,
           body,
           url: link,
-          ...(input.storyId ? { storyId: input.storyId } : {}),
+          ...(safeStoryId ? { storyId: safeStoryId } : {}),
+          ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
         },
         webpush: {
           notification: {
@@ -475,7 +504,7 @@ export function createFcmNotificationService(options: {
             body,
             icon: '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
-            ...(input.imageUrl ? { image: input.imageUrl } : {}),
+            ...(safeImageUrl ? { image: safeImageUrl } : {}),
           },
           fcmOptions: {
             link,

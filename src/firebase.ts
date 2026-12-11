@@ -16,6 +16,7 @@ import {
 } from 'firebase/storage';
 
 import {
+  deleteToken,
   getMessaging,
   getToken,
   isSupported as isMessagingSupported,
@@ -152,26 +153,31 @@ async function getFcmServiceWorkerRegistration(): Promise<ServiceWorkerRegistrat
   if (cachedMessagingSwReg) {
     return cachedMessagingSwReg;
   }
-  const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
-    scope: '/firebase-cloud-messaging-push-scope',
-  });
-  if (registration.installing) {
-    await new Promise<void>((resolve) => {
-      const worker = registration.installing;
-      if (!worker) {
-        resolve();
-        return;
-      }
-      worker.addEventListener('statechange', () => {
-        if (worker.state === 'activated' || worker.state === 'redundant') {
-          resolve();
-        }
-      });
-      setTimeout(resolve, 2500);
+  try {
+    const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+      scope: '/firebase-cloud-messaging-push-scope',
     });
+    if (registration.installing) {
+      await new Promise<void>((resolve) => {
+        const worker = registration.installing;
+        if (!worker) {
+          resolve();
+          return;
+        }
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'activated' || worker.state === 'redundant') {
+            resolve();
+          }
+        });
+        setTimeout(resolve, 2500);
+      });
+    }
+    cachedMessagingSwReg = registration;
+    return registration;
+  } catch (err) {
+    cachedMessagingSwReg = null;
+    throw err;
   }
-  cachedMessagingSwReg = registration;
-  return registration;
 }
 
 export async function getFcmMessagingInstance(): Promise<Messaging | null> {
@@ -256,6 +262,35 @@ export async function subscribeForegroundPushMessages(
   const messaging = await getFcmMessagingInstance();
   if (!messaging) return () => {};
   return onMessage(messaging, handler);
+}
+
+export async function unsubscribeFcmTokenFromBrowser(): Promise<boolean> {
+  try {
+    const messaging = await getFcmMessagingInstance();
+    if (!messaging) return false;
+    return await deleteToken(messaging);
+  } catch {
+    return false;
+  }
+}
+
+export function getBrowserNotificationState(): {
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+  vapidConfigured: boolean;
+} {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return {
+      supported: false,
+      permission: 'unsupported',
+      vapidConfigured: Boolean(FIREBASE_VAPID_KEY),
+    };
+  }
+  return {
+    supported: true,
+    permission: Notification.permission,
+    vapidConfigured: Boolean(FIREBASE_VAPID_KEY),
+  };
 }
 
 function inferStorageContentType(

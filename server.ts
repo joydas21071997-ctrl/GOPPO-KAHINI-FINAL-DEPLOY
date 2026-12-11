@@ -3261,12 +3261,17 @@ Respond with strictly valid JSON in this exact structure:
     }
 
     try {
+      const rawLang = req.body?.targetLanguage;
+      const targetLanguage: 'all' | Language =
+        rawLang === 'bn' || rawLang === 'hi' ? rawLang : 'all';
+
       const result = await fcmService.sendPushNotification({
         title,
         body,
         targetUid: typeof req.body?.targetUid === 'string' ? req.body.targetUid : undefined,
         targetEmail: typeof req.body?.targetEmail === 'string' ? req.body.targetEmail : undefined,
         targetToken: typeof req.body?.targetToken === 'string' ? req.body.targetToken : undefined,
+        targetLanguage,
         link: typeof req.body?.link === 'string' ? req.body.link : '/',
         imageUrl: typeof req.body?.imageUrl === 'string' ? req.body.imageUrl : undefined,
         storyId: typeof req.body?.storyId === 'string' ? req.body.storyId : undefined,

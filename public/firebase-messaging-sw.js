@@ -22,8 +22,8 @@ self.addEventListener('push', (event) => {
     body,
     icon: notification.icon || '/pwa-192x192.png',
     badge: notification.badge || '/pwa-192x192.png',
-    image: notification.image || undefined,
-    tag: data.tag || 'goppo-kahini-push',
+    image: notification.image || data.imageUrl || undefined,
+    tag: data.storyId ? `goppo-story-${String(data.storyId)}` : (data.tag || 'goppo-kahini-push'),
     data: {
       url: typeof targetUrl === 'string' ? targetUrl : '/',
       storyId: data.storyId || null,
