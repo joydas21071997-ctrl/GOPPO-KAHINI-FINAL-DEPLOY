@@ -421,7 +421,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
                       <span className="font-mono-num text-xs text-[#A69E95] shrink-0">
                         · {ep.durationLabel}
                       </span>
-                      {!isFree && ep.isFree && (
+                      {!isFree && siblingFree && (
                         <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300 shrink-0">
                           {t.badges.free}
                         </span>

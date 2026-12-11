@@ -636,6 +636,7 @@ export async function syncStoryToFirestore(story: StoryItem): Promise<void> {
   if (!isFirebaseConfigured || !db || !auth?.currentUser) {
     throw new Error('FIREBASE_AUTH_REQUIRED_FOR_FIRESTORE_SYNC');
   }
+  await ensureBootstrappedAdminDoc(auth.currentUser).catch(() => {});
   const storyId = sanitizeId(story.id);
   const path = `stories/${storyId}`;
   try {
@@ -708,21 +709,72 @@ export async function deleteEditorFromFirestore(editorUid: string): Promise<void
   }
 }
 
+export interface PaymentGatewaySetting {
+  provider: 'cashfree' | 'razorpay' | 'sandbox';
+  enabled: boolean;
+  keyId: string;
+  keySecret: string;
+  webhookSecret: string;
+}
+
 export async function syncPlatformSettingToFirestore(
   nPassMonthlyPriceInr: number,
 ): Promise<void> {
-  const uid = auth?.currentUser?.uid;
-  if (!isFirebaseConfigured || !db || !uid) return;
+  const fbUser = auth?.currentUser;
+  const uid = fbUser?.uid;
+  if (!isFirebaseConfigured || !db || !fbUser || !uid) return;
+  await ensureBootstrappedAdminDoc(fbUser).catch(() => {});
   const path = 'settings/platform';
   try {
-    await setDoc(doc(db, 'settings', 'platform'), {
-      key: 'platform',
-      nPassMonthlyPriceInr: Math.max(1, Number(nPassMonthlyPriceInr) || DEFAULT_TICKET_PRICE_INR),
-      defaultTicketPriceInr: DEFAULT_TICKET_PRICE_INR,
-      maxListensPerPurchase: MAX_LISTENS_PER_PURCHASE,
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'settings', 'platform'),
+      {
+        key: 'platform',
+        nPassMonthlyPriceInr: Math.max(1, Number(nPassMonthlyPriceInr) || DEFAULT_TICKET_PRICE_INR),
+        defaultTicketPriceInr: DEFAULT_TICKET_PRICE_INR,
+        maxListensPerPurchase: MAX_LISTENS_PER_PURCHASE,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncPaymentGatewaySettingToFirestore(
+  gateway: PaymentGatewaySetting,
+): Promise<void> {
+  const fbUser = auth?.currentUser;
+  const uid = fbUser?.uid;
+  if (!isFirebaseConfigured || !db || !fbUser || !uid) {
+    throw new Error('Firebase অ্যাডমিন সেশন পাওয়া যায়নি।');
+  }
+  await ensureBootstrappedAdminDoc(fbUser).catch(() => {});
+  const path = 'settings/platform';
+  try {
+    await setDoc(
+      doc(db, 'settings', 'platform'),
+      {
+        key: 'platform',
+        defaultTicketPriceInr: DEFAULT_TICKET_PRICE_INR,
+        maxListensPerPurchase: MAX_LISTENS_PER_PURCHASE,
+        paymentGateway: {
+          provider:
+            gateway.provider === 'razorpay' || gateway.provider === 'sandbox'
+              ? gateway.provider
+              : 'cashfree',
+          enabled: Boolean(gateway.enabled),
+          keyId: (gateway.keyId || '').trim().slice(0, 200),
+          keySecret: (gateway.keySecret || '').trim().slice(0, 300),
+          webhookSecret: (gateway.webhookSecret || '').trim().slice(0, 300),
+        },
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

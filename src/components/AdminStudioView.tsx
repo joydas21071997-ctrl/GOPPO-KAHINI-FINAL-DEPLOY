@@ -60,7 +60,7 @@ import {
   requestAndGenerateFcmToken,
   uploadMediaFileToFirebaseStorage,
 } from '../firebase';
-import { collection, getDocs, doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
 import {
   deleteEditorFromFirestore,
   deleteStoryFromFirestore,
@@ -77,7 +77,7 @@ import {
   syncCategoryToFirestore,
   syncEditorToFirestore,
   syncFullCatalogToFirestore,
-  syncPlatformSettingToFirestore,
+  syncPaymentGatewaySettingToFirestore,
   syncStoryToFirestore,
   syncUserAccountToFirestore,
 } from '../services/firestoreService';
@@ -291,7 +291,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   const [customArtworkUrl, setCustomArtworkUrl] = useState<string | null>(null);
   const [formDuration, setFormDuration] = useState('25m');
   const [formPrice, setFormPrice] = useState(9);
-  const [formAccessPolicy, setFormAccessPolicy] = useState<AccessPolicy>('both');
+  const [formAccessPolicy, setFormAccessPolicy] = useState<AccessPolicy>('ticket_only');
   const [formPubStatus, setFormPubStatus] = useState<PublicationStatus>('published');
   const [formIsFeaturedHero, setFormIsFeaturedHero] = useState<boolean>(false);
   const [trailerAudioUrl, setTrailerAudioUrl] = useState<string>('');
@@ -309,7 +309,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       isFree?: boolean;
       synopsis: string;
     }>
-  >([{ id: 'ep-1', title: 'পর্ব ১: সূচনা', durationLabel: '14:30', isFree: false, synopsis: '' }]);
+  >([{ id: 'ep-1', title: 'পর্ব ১: সূচনা', durationLabel: '14:30', isFree: true, synopsis: '' }]);
 
   // Payment Gateway (Cashfree / Razorpay) Config State
   const [pgProvider, setPgProvider] = useState<'cashfree' | 'razorpay' | 'sandbox'>('cashfree');
@@ -319,31 +319,20 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   const [pgEnabled, setPgEnabled] = useState(true);
 
   const handleSavePaymentGateway = async () => {
-    const user = auth?.currentUser;
-    if (!user) {
+    const fbUser = auth?.currentUser;
+    if (!fbUser) {
       setStatusBanner('সেশন পাওয়া যায়নি। অনুগ্রহ করে Google-এ সাইন ইন করুন।');
       return;
     }
     setBusy(true);
     try {
-      if (!db) {
-        throw new Error('Firestore database is not initialized.');
-      }
-      await setDoc(
-        doc(db, 'settings', 'platform'),
-        {
-          nPassMonthlyPriceInr: customNPassPrice,
-          paymentGateway: {
-            provider: pgProvider,
-            enabled: pgEnabled,
-            keyId: pgKeyId.trim(),
-            keySecret: pgKeySecret.trim(),
-            webhookSecret: pgWebhookSecret.trim(),
-          },
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true },
-      );
+      await syncPaymentGatewaySettingToFirestore({
+        provider: pgProvider,
+        enabled: pgEnabled,
+        keyId: pgKeyId,
+        keySecret: pgKeySecret,
+        webhookSecret: pgWebhookSecret,
+      });
       setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সরাসরি Firestore-এ সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err) {
       console.error('Payment gateway direct save error:', err);
@@ -375,8 +364,6 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   });
   const [localDraftSavedAt, setLocalDraftSavedAt] = useState<number | null>(null);
 
-  // Platform & N Pass settings
-  const [customNPassPrice, setCustomNPassPrice] = useState(nPassPriceInr);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [activeUpload, setActiveUpload] = useState<{
     target: string;
@@ -656,7 +643,6 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         setAllOrders(data.orders || []);
         setAllUsers(data.users || []);
         setAllEditors(data.editors || []);
-        if (data.nPassPriceInr) setCustomNPassPrice(data.nPassPriceInr);
         if (data.adSettings) {
           apiPublished = normalizeAdSettings(data.adSettings, 'published');
         }
@@ -687,14 +673,24 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           const loadedEditors: EditorGrant[] = [];
           editorsSnap.forEach((d) => loadedEditors.push(d.data() as EditorGrant));
           setAllEditors(loadedEditors);
-
-          const settingsSnap = await getDoc(doc(db, 'settings', 'platform'));
-          if (settingsSnap.exists() && settingsSnap.data().nPassMonthlyPriceInr) {
-            setCustomNPassPrice(settingsSnap.data().nPassMonthlyPriceInr);
-          }
         }
 
         if (isOwnerAdmin) {
+          try {
+            const settingsSnap = await getDoc(doc(db, 'settings', 'platform'));
+            const pg = settingsSnap.exists() ? settingsSnap.data()?.paymentGateway : null;
+            if (pg && typeof pg === 'object') {
+              if (pg.provider === 'cashfree' || pg.provider === 'razorpay' || pg.provider === 'sandbox') {
+                setPgProvider(pg.provider);
+              }
+              if (typeof pg.enabled === 'boolean') setPgEnabled(pg.enabled);
+              if (typeof pg.keyId === 'string') setPgKeyId(pg.keyId);
+              if (typeof pg.keySecret === 'string') setPgKeySecret(pg.keySecret);
+              if (typeof pg.webhookSecret === 'string') setPgWebhookSecret(pg.webhookSecret);
+            }
+          } catch {
+            // Ignore when settings doc does not exist yet
+          }
           await syncCustomersAndOrdersFromFirestore();
         }
 
@@ -1125,7 +1121,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setTrailerAudioUrl(s.trailerAudioUrl || '');
     setTrailerVideoUrl(s.trailerVideoUrl || '');
     setEpisodes(
-      s.episodes.map((ep) => ({
+      s.episodes.map((ep, idx) => ({
         id: ep.id,
         title: ep.title,
         durationLabel: ep.durationLabel,
@@ -1133,7 +1129,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         videoUrl: ep.videoUrl,
         storagePath: ep.storagePath,
         mediaType: ep.mediaType || (s.category === 'animation' || s.category === 'films' ? 'video' : 'audio'),
-        isFree: Boolean(ep.isFree),
+        isFree: idx === 0 || Boolean(ep.isFree),
         synopsis: ep.synopsis || '',
       })),
     );
@@ -1167,7 +1163,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setCustomArtworkUrl(pendingLocalDraft.customArtworkUrl || null);
     setFormDuration(pendingLocalDraft.duration || '25m');
     setFormPrice(typeof pendingLocalDraft.price === 'number' ? pendingLocalDraft.price : 9);
-    setFormAccessPolicy(pendingLocalDraft.accessPolicy || 'both');
+    setFormAccessPolicy(pendingLocalDraft.accessPolicy || 'ticket_only');
     setFormPubStatus('draft');
     setFormIsFeaturedHero(Boolean(pendingLocalDraft.isFeaturedHero));
     setTrailerAudioUrl(pendingLocalDraft.trailerAudioUrl || '');
@@ -1264,7 +1260,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     setFormWriter('');
     setFormNarrator('');
     setFormPrice(9);
-    setFormAccessPolicy('both');
+    setFormAccessPolicy('ticket_only');
     setFormPubStatus('published');
     setFormIsFeaturedHero(false);
     setTrailerAudioUrl('');
@@ -1280,7 +1276,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         durationLabel: '14:30',
         synopsis: '',
         mediaType: initialMediaType,
-        isFree: false,
+        isFree: true,
       },
     ]);
   };
@@ -1362,6 +1358,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           durationLabel: '12:40',
           synopsis: 'रात के तीसरे पहर अचानक प्राचीन घड़ी की सुइयां उल्टी चलने लगती हैं।',
           mediaType: 'video',
+          isFree: true,
           videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
         },
       ]);
@@ -1382,6 +1379,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           durationLabel: '15:20',
           synopsis: 'पहली बर्फबारी में हवेली का भारी लोहे का फाटक अपने आप खुल जाता है।',
           mediaType: 'audio',
+          isFree: true,
         },
       ]);
     }
@@ -1432,7 +1430,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       videoUrl: ep.videoUrl?.trim() || undefined,
       storagePath: ep.storagePath?.trim() || undefined,
       mediaType: ep.mediaType || formMediaType,
-      ...(ep.isFree ? { isFree: true } : {}),
+      ...(idx === 0 || ep.isFree ? { isFree: true } : {}),
       synopsis: ep.synopsis.trim() || formSynopsis.slice(0, 140),
     }));
 
@@ -1469,10 +1467,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     };
 
     try {
-      if (!db) {
-        throw new Error('Firestore database is not initialized.');
-      }
-      await setDoc(doc(db, 'stories', storyId), newStoryItem, { merge: true });
+      await syncStoryToFirestore(newStoryItem);
 
       const updatedStories = stories.some((s) => s.id === storyId)
         ? stories.map((s) => (s.id === storyId ? newStoryItem : s))
@@ -1627,83 +1622,112 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
 
   // Set story as featured hero in top box (Requires manage_hero)
   const handleSetHeroStory = async (storyId: string) => {
-    if (!authToken || !hasPermission('manage_hero')) {
+    if (!hasPermission('manage_hero')) {
       setStatusBanner('হিরো বক্স পরিবর্তন করার অনুমতি নেই।');
       return;
     }
-    try {
-      const res = await fetch('/api/hero-selection', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ storyId }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setStories(data.stories);
-        onCatalogUpdated({ stories: data.stories, categories });
-        const heroStory = (data.stories as StoryItem[]).find((s) => s.id === storyId);
-        if (heroStory) {
-          const sameLang = (data.stories as StoryItem[]).filter(
-            (s) => s.language === heroStory.language,
-          );
-          for (const st of sameLang) {
-            void syncStoryToFirestore(st).catch(() => {});
-          }
-        }
-        setStatusBanner('নির্বাচিত গল্পটি এখন ফ্রন্ট এন্ডের শীর্ষ হিরো বক্সে লাইভ চলছে!');
-      } else {
-        const data = await res.json().catch(() => ({}));
-        setStatusBanner(data.error || 'হিরো গল্প নির্ধারণে অনুমতি নেই।');
+    const targetStory = stories.find((s) => s.id === storyId);
+    if (!targetStory) return;
+
+    const applyDirectFirestoreHero = async () => {
+      const nextStories = stories.map((s) =>
+        s.language === targetStory.language
+          ? { ...s, isFeaturedHero: s.id === storyId }
+          : s,
+      );
+      const changed = nextStories.filter(
+        (s) =>
+          s.language === targetStory.language &&
+          (s.id === storyId || s.isFeaturedHero !== stories.find((old) => old.id === s.id)?.isFeaturedHero),
+      );
+      for (const st of changed) {
+        await syncStoryToFirestore(st);
       }
+      setStories(nextStories);
+      onCatalogUpdated({ stories: nextStories, categories });
+      setStatusBanner('নির্বাচিত গল্পটি এখন ফ্রন্ট এন্ডের শীর্ষ হিরো বক্সে লাইভ চলছে!');
+    };
+
+    try {
+      if (authToken) {
+        const res = await fetch('/api/hero-selection', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ storyId }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = await res.json();
+          setStories(data.stories);
+          onCatalogUpdated({ stories: data.stories, categories });
+          const heroStory = (data.stories as StoryItem[]).find((s) => s.id === storyId);
+          if (heroStory) {
+            const sameLang = (data.stories as StoryItem[]).filter(
+              (s) => s.language === heroStory.language,
+            );
+            for (const st of sameLang) {
+              void syncStoryToFirestore(st).catch(() => {});
+            }
+          }
+          setStatusBanner('নির্বাচিত গল্পটি এখন ফ্রন্ট এন্ডের শীর্ষ হিরো বক্সে লাইভ চলছে!');
+          return;
+        }
+        if (ct.includes('application/json')) {
+          const data = await res.json().catch(() => ({}));
+          setStatusBanner(data.error || 'হিরো গল্প নির্ধারণে অনুমতি নেই।');
+          return;
+        }
+      }
+      await applyDirectFirestoreHero();
     } catch {
-      setStatusBanner('হিরো গল্প নির্ধারণে ত্রুটি হয়েছে।');
+      try {
+        await applyDirectFirestoreHero();
+      } catch {
+        setStatusBanner('হিরো গল্প নির্ধারণে ত্রুটি হয়েছে।');
+      }
     }
   };
 
   // Toggle Category visibility
   const handleToggleCategory = async (categoryId: ContentCategory, nextEnabled: boolean) => {
-    if (!authToken) return;
-    try {
-      const res = await fetch('/api/admin/categories', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ categoryId, enabled: nextEnabled }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        onCatalogUpdated({ stories, categories: data.categories });
-        void syncCategoryToFirestore(categoryId, nextEnabled).catch(() => {});
-        setStatusBanner(`ক্যাটাগরি "${categoryId}" আপডেট করা হয়েছে।`);
-      }
-    } catch {
-      setStatusBanner('ক্যাটাগরি আপডেট ব্যর্থ হয়েছে।');
-    }
-  };
+    const applyDirectFirestoreCategory = async () => {
+      await syncCategoryToFirestore(categoryId, nextEnabled);
+      const nextCats = categories.map((c) =>
+        c.id === categoryId ? { ...c, enabledByAdmin: nextEnabled } : c,
+      );
+      onCatalogUpdated({ stories, categories: nextCats });
+      setStatusBanner(`ক্যাটাগরি "${categoryId}" আপডেট করা হয়েছে।`);
+    };
 
-  // Update N Pass Price
-  const handleUpdateNPassPrice = async () => {
-    if (!authToken) return;
     try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ nPassMonthlyPriceInr: customNPassPrice }),
-      });
-      if (res.ok) {
-        void syncPlatformSettingToFirestore(customNPassPrice).catch(() => {});
-        setStatusBanner(`প্ল্যাটফর্ম মূল্য ₹${customNPassPrice} সফলভাবে সংরক্ষণ ও সিঙ্ক হয়েছে!`);
+      if (authToken) {
+        const res = await fetch('/api/admin/categories', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ categoryId, enabled: nextEnabled }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = await res.json();
+          onCatalogUpdated({ stories, categories: data.categories });
+          void syncCategoryToFirestore(categoryId, nextEnabled).catch(() => {});
+          setStatusBanner(`ক্যাটাগরি "${categoryId}" আপডেট করা হয়েছে।`);
+          return;
+        }
       }
+      await applyDirectFirestoreCategory();
     } catch {
-      setStatusBanner('মূল্য আপডেট ব্যর্থ হয়েছে।');
+      try {
+        await applyDirectFirestoreCategory();
+      } catch {
+        setStatusBanner('ক্যাটাগরি আপডেট ব্যর্থ হয়েছে।');
+      }
     }
   };
 
@@ -1891,8 +1915,12 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       setStatusBanner('অডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
-    // Security: all full episode audio uploads go to protected backend streaming vault + private Firebase Storage path
-    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
+    // Trailers, Episode #1, free stories (₹0), and explicitly marked free episodes upload to /stories/free/... so listeners can stream directly
+    const isFreeMediaTarget =
+      target === 'trailer' ||
+      formPrice <= 0 ||
+      (typeof target === 'number' && (target === 0 || Boolean(episodes[target]?.isFree)));
+    const accessTier: 'free' | 'premium' = isFreeMediaTarget ? 'free' : 'premium';
     const targetKey = target === 'trailer' ? 'trailer-audio' : `ep-${target}-audio`;
     const targetLabel = target === 'trailer' ? 'ফ্রি ট্রেলার অডিও' : `পর্ব #${target + 1} অডিও`;
 
@@ -2027,8 +2055,12 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
       setStatusBanner('ভিডিও আপলোড করতে অনুগ্রহ করে আগে স্টুডিওতে সাইন ইন করুন।');
       return;
     }
-    // Security: all full episode video uploads go to protected backend streaming vault + private Firebase Storage path
-    const accessTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
+    // Trailers, Episode #1, free stories (₹0), and explicitly marked free episodes upload to /stories/free/... so listeners can stream directly
+    const isFreeMediaTarget =
+      target === 'trailer' ||
+      formPrice <= 0 ||
+      (typeof target === 'number' && (target === 0 || Boolean(episodes[target]?.isFree)));
+    const accessTier: 'free' | 'premium' = isFreeMediaTarget ? 'free' : 'premium';
     const targetKey = target === 'trailer' ? 'trailer-video' : `ep-${target}-video`;
     const targetLabel = target === 'trailer' ? 'ফ্রি ট্রেলার ভিডিও' : `পর্ব #${target + 1} ভিডিও`;
 
@@ -2114,7 +2146,11 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         const audioUrl = URL.createObjectURL(audioBlob);
         setRecordedAudioUrl(audioUrl);
         setRecorderTarget(target);
-        const recTier: 'free' | 'premium' = target === 'trailer' ? 'free' : 'premium';
+        const isFreeRecTarget =
+          target === 'trailer' ||
+          formPrice <= 0 ||
+          (typeof target === 'number' && (target === 0 || Boolean(episodes[target]?.isFree)));
+        const recTier: 'free' | 'premium' = isFreeRecTarget ? 'free' : 'premium';
 
         // Upload recorded blob to backend
         const reader = new FileReader();
@@ -3087,7 +3123,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   {[
                     { price: 0, label: '₹0 (ফ্রি)' },
-                    { price: 6, label: '₹6' },
+                    { price: 5, label: '₹5' },
+                    { price: 7, label: '₹7' },
                     { price: 9, label: '₹9' },
                   ].map((opt) => (
                     <button
@@ -3113,9 +3150,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   onChange={(e) => setFormAccessPolicy(e.target.value as AccessPolicy)}
                   className="w-full h-10 px-2 rounded-xl bg-[#09080B] border border-white/[0.08] text-xs text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
                 >
-                  <option value="both">N Pass + টিকিট দুটোই</option>
-                  <option value="ticket_only">শুধুমাত্র টিকিট কাটতে হবে</option>
-                  <option value="npass_included">N Pass থাকলে ফ্রি</option>
+                  <option value="ticket_only">পর্ব ১ ফ্রি · বাকি পর্বের জন্য টিকিট</option>
+                  <option value="both">গল্পের একক টিকিট (পর্ব ১ ফ্রি)</option>
                 </select>
               </div>
 
@@ -3478,7 +3514,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                         }
                         className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer"
                       >
-                        প্রথম ১টি ফ্রি
+                        শুধু পর্ব ১ ফ্রি (বাকি পেইড)
                       </button>
                       {episodes.length > 1 && (
                         <button
@@ -3493,15 +3529,6 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           প্রথম ২টি ফ্রি
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEpisodes((prev) => prev.map((ep) => ({ ...ep, isFree: false })))
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] font-semibold text-[#A69E95] cursor-pointer"
-                      >
-                        সব পেইড
-                      </button>
                     </>
                   )}
                   <button
@@ -3538,7 +3565,15 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                         পর্ব #{idx + 1}
                       </span>
                       <div className="flex items-center gap-2">
-                        {formPrice > 0 ? (
+                        {formPrice <= 0 ? (
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">
+                            ✓ সম্পূর্ণ ফ্রি গল্প
+                          </span>
+                        ) : idx === 0 ? (
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300">
+                            ✓ পর্ব ১ সম্পূর্ণ ফ্রি (সব শ্রোতার জন্য)
+                          </span>
+                        ) : (
                           <button
                             type="button"
                             onClick={() =>
@@ -3556,12 +3591,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                           >
                             {ep.isFree
                               ? '✓ ফ্রি পর্ব (Free Preview)'
-                              : `🔒 পেইড (₹${formPrice} — ক্লিক করে ফ্রি করুন)`}
+                              : `🔒 পেইড (₹${formPrice} টিকিটে আনলক হবে)`}
                           </button>
-                        ) : (
-                          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">
-                            ✓ সম্পূর্ণ ফ্রি গল্প
-                          </span>
                         )}
                       </div>
                     </div>
@@ -4025,36 +4056,6 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                     </button>
                   </div>
                 ))}
-              </div>
-            </div>
-          )}
-
-          {/* Owner/Admin Only Settings */}
-          {isOwnerAdmin && (
-            <div className="p-6 rounded-2xl bg-gradient-to-b from-[#16131A] via-[#100D14] to-[#09080B] border border-white/[0.08] shadow-xl space-y-4">
-              <h2 className="font-editorial text-lg font-bold text-[#F5F2EB]">
-                প্ল্যাটফর্ম মূল্য সেটিংস (শুধুমাত্র Owner / Admin)
-              </h2>
-              <p className="text-xs text-[#A69E95]">
-                লিগ্যাসি পাস বা প্ল্যাটফর্ম কনফিগারেশন মূল্য পরিবর্তন করুন (বর্তমান মান: ₹{customNPassPrice})।
-              </p>
-
-              <div className="flex items-center gap-3 max-w-sm">
-                <span className="text-lg font-bold text-red-400">₹</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={customNPassPrice}
-                  onChange={(e) => setCustomNPassPrice(Number(e.target.value))}
-                  className="w-32 h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-base font-mono-num font-bold text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
-                />
-                <button
-                  type="button"
-                  onClick={handleUpdateNPassPrice}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#EF4444] text-white font-semibold text-xs cursor-pointer shadow-md shadow-red-950/30"
-                >
-                  আপডেট করুন
-                </button>
               </div>
             </div>
           )}
@@ -5147,7 +5148,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                     const result = await syncFullCatalogToFirestore(
                       stories,
                       categories,
-                      customNPassPrice,
+                      nPassPriceInr,
                     );
                     const diag = await fetchFirestoreDiagnostics().catch(() => null);
                     if (diag) setFirestoreDiag({ checked: true, ...diag });

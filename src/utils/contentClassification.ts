@@ -13,7 +13,7 @@ export function isPremiumStory(story: StoryItem): boolean {
 }
 
 export function isEpisodeFree(story: StoryItem, episode?: Episode): boolean {
-  return isFreeStory(story) || Boolean(episode?.isFree);
+  return isFreeStory(story) || Boolean(episode?.isFree) || episode?.number === 1;
 }
 
 export function hasEpisodeAccess(

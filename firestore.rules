@@ -177,13 +177,25 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidPaymentGateway(pg) {
+      return pg is map &&
+        pg.keys().hasAll(['provider', 'enabled', 'keyId', 'keySecret', 'webhookSecret']) &&
+        pg.keys().hasOnly(['provider', 'enabled', 'keyId', 'keySecret', 'webhookSecret']) &&
+        pg.provider in ['cashfree', 'razorpay', 'sandbox'] &&
+        pg.enabled is bool &&
+        pg.keyId is string && pg.keyId.size() <= 200 &&
+        pg.keySecret is string && pg.keySecret.size() <= 300 &&
+        pg.webhookSecret is string && pg.webhookSecret.size() <= 300;
+    }
+
     function isValidPlatformSetting(data) {
       return data.keys().hasAll(['key', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['key', 'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'paymentGateway', 'updatedBy', 'updatedAt']) &&
         data.key is string && data.key.size() >= 1 && data.key.size() <= 64 &&
         (!('nPassMonthlyPriceInr' in data) || (data.nPassMonthlyPriceInr is number && data.nPassMonthlyPriceInr >= 1 && data.nPassMonthlyPriceInr <= 50000)) &&
         (!('defaultTicketPriceInr' in data) || (data.defaultTicketPriceInr is number && data.defaultTicketPriceInr >= 0 && data.defaultTicketPriceInr <= 50000)) &&
         (!('maxListensPerPurchase' in data) || (data.maxListensPerPurchase is number && data.maxListensPerPurchase >= 1 && data.maxListensPerPurchase <= 100)) &&
+        (!('paymentGateway' in data) || isValidPaymentGateway(data.paymentGateway)) &&
         data.updatedBy == request.auth.uid &&
         data.updatedAt == request.time;
     }
@@ -432,7 +444,7 @@ service cloud.firestore {
       allow update: if isValidId(settingId) && isAdmin() && isValidPlatformSetting(incoming()) &&
         incoming().key == existing().key &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'updatedBy', 'updatedAt'
+          'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'paymentGateway', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if isValidId(settingId) && isAdmin();
     }

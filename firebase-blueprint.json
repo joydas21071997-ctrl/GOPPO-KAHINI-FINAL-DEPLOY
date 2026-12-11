@@ -489,6 +489,10 @@
         "maxListensPerPurchase": {
           "type": "number"
         },
+        "paymentGateway": {
+          "type": "object",
+          "description": "Owner/Admin payment gateway configuration (provider, enabled, keyId, keySecret, webhookSecret)"
+        },
         "updatedBy": {
           "type": "string",
           "minLength": 1,

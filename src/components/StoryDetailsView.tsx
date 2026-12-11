@@ -429,7 +429,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                   </button>
 
                   {(() => {
-                    const firstFreeEp = story.episodes.find((ep) => ep.isFree);
+                    const firstFreeEp = story.episodes.find((ep) => isEpisodeFree(story, ep));
                     if (!firstFreeEp) return null;
                     return (
                       <button
@@ -502,7 +502,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                     <span className="font-mono-num text-xs text-[#A69E95]">
                       · {ep.durationLabel}
                     </span>
-                    {!isFree && ep.isFree && (
+                    {!isFree && epIsFree && (
                       <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
                         {t.badges.free}
                       </span>
@@ -549,7 +549,7 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                         <span>
                           {isCurrentEpisode && isPlaying
                             ? t.player.nowPlaying
-                            : !isFree && ep.isFree
+                            : !isFree && epIsFree
                               ? t.hero.listenFree
                               : t.storyDetails.playEpisode}
                         </span>
