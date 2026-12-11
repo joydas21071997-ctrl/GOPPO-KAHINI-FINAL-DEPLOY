@@ -83,6 +83,9 @@ export interface OrderRecord {
   status: 'PENDING' | 'VERIFIED' | 'FAILED';
   failureReason?: string;
   isSandboxVerification?: boolean;
+  gatewayProvider?: 'cashfree' | 'razorpay' | 'sandbox';
+  gatewayOrderId?: string;
+  paymentSessionId?: string;
   createdAt: string;
   verifiedAt?: string;
 }

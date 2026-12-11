@@ -31,8 +31,16 @@ import {
   type StoredFcmTokenRecord,
 } from './server/fcmNotifications.ts';
 import {
+  createCashfreeOrder,
+  detectCashfreeEnvironment,
+  fetchCashfreeOrderPayments,
+  fetchCashfreeOrderStatus,
+  verifyCashfreeWebhookSignature,
+} from './server/cashfree.ts';
+import {
   deleteEditorFromFirestoreRest,
   deleteStoryFromFirestoreRest,
+  fetchPlatformSettingsFromFirestoreRest,
   fetchPublishedAdSettingsFromFirestoreRest,
   hydrateCatalogFromFirestoreIfAvailable,
   syncAdSettingsToFirestoreRest,
@@ -112,6 +120,7 @@ export interface GoppoAppOptions {
   allowSandboxOverride?: boolean;
   paymentGatewayOverride?: {
     enabled: boolean;
+    provider?: 'cashfree' | 'razorpay' | 'sandbox';
     keyId?: string;
     keySecret?: string;
     webhookSecret?: string;
@@ -146,14 +155,78 @@ export function createGoppoApp(options: GoppoAppOptions = {}) {
       ? options.allowSandboxOverride
       : process.env.ALLOW_SANDBOX_PAYMENT === 'true');
 
-  const gatewayCfg = options.paymentGatewayOverride || {
-    enabled: process.env.PAYMENT_GATEWAY_ENABLED === 'true',
-    keyId: process.env.PAYMENT_GATEWAY_KEY_ID,
-    keySecret: process.env.PAYMENT_GATEWAY_KEY_SECRET,
-    webhookSecret: process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET,
+  let runtimeGatewayConfig: {
+    provider: 'cashfree' | 'razorpay' | 'sandbox';
+    enabled: boolean;
+    keyId: string;
+    keySecret: string;
+    webhookSecret: string;
+  } | null = null;
+
+  const resolveGatewayConfig = () => {
+    if (options.paymentGatewayOverride) {
+      const ov = options.paymentGatewayOverride;
+      const keyId = (ov.keyId || '').trim();
+      const keySecret = (ov.keySecret || '').trim();
+      const webhookSecret = (ov.webhookSecret || '').trim();
+      const provider: 'cashfree' | 'razorpay' | 'sandbox' =
+        ov.provider === 'cashfree' || ov.provider === 'razorpay' || ov.provider === 'sandbox'
+          ? ov.provider
+          : 'razorpay';
+      return {
+        provider,
+        enabled: Boolean(ov.enabled),
+        keyId,
+        keySecret,
+        webhookSecret,
+        cashfreeEnv: detectCashfreeEnvironment(keySecret, process.env.CASHFREE_ENV, IS_PRODUCTION),
+      };
+    }
+
+    const envKeyId = (process.env.CASHFREE_APP_ID || process.env.PAYMENT_GATEWAY_KEY_ID || '').trim();
+    const envKeySecret = (
+      process.env.CASHFREE_SECRET_KEY ||
+      process.env.PAYMENT_GATEWAY_KEY_SECRET ||
+      ''
+    ).trim();
+    const envWebhookSecret = (
+      process.env.CASHFREE_WEBHOOK_SECRET ||
+      process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET ||
+      ''
+    ).trim();
+    const envProviderRaw = (process.env.PAYMENT_GATEWAY_PROVIDER || '').trim().toLowerCase();
+    const envProvider: 'cashfree' | 'razorpay' | 'sandbox' =
+      envProviderRaw === 'razorpay'
+        ? 'razorpay'
+        : envProviderRaw === 'sandbox'
+          ? 'sandbox'
+          : envKeyId.startsWith('rzp_')
+            ? 'razorpay'
+            : 'cashfree';
+    const envEnabled =
+      process.env.PAYMENT_GATEWAY_ENABLED === 'true' ||
+      Boolean(process.env.CASHFREE_APP_ID && process.env.CASHFREE_SECRET_KEY);
+
+    const keyId = (runtimeGatewayConfig?.keyId || envKeyId).trim();
+    const keySecret = (runtimeGatewayConfig?.keySecret || envKeySecret).trim();
+    const webhookSecret = (runtimeGatewayConfig?.webhookSecret || envWebhookSecret).trim();
+    const provider = runtimeGatewayConfig?.provider || envProvider;
+    const enabled = runtimeGatewayConfig ? Boolean(runtimeGatewayConfig.enabled) : envEnabled;
+
+    return {
+      provider,
+      enabled,
+      keyId,
+      keySecret,
+      webhookSecret,
+      cashfreeEnv: detectCashfreeEnvironment(keySecret, process.env.CASHFREE_ENV, IS_PRODUCTION),
+    };
   };
-  const LIVE_GATEWAY_CONNECTED =
-    Boolean(gatewayCfg.enabled) && Boolean(gatewayCfg.keyId) && Boolean(gatewayCfg.keySecret);
+
+  const isLiveGatewayConnected = () => {
+    const cfg = resolveGatewayConfig();
+    return Boolean(cfg.enabled && cfg.keyId && cfg.keySecret && cfg.provider !== 'sandbox');
+  };
 
   const verifyIdTokenFn = options.verifyTokenImpl || verifyFirebaseIdToken;
 
@@ -798,14 +871,19 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       const fsTime = cloudAds.publishedAt ? Date.parse(cloudAds.publishedAt) : 0;
       const localTime = state.adSettings?.publishedAt ? Date.parse(state.adSettings.publishedAt) : 0;
       const localVer = state.adSettings?.version || 1;
-      if (
-        (cloudAds.enabled && !state.adSettings?.enabled) ||
-        fsTime > localTime ||
-        cloudAds.version > localVer
-      ) {
+      if (cloudAds.enabled && (!state.adSettings?.enabled || fsTime > localTime || cloudAds.version > localVer)) {
         state.adSettings = cloudAds;
         state.adDraftSettings = normalizeAdSettings({ ...cloudAds, status: 'draft' }, 'draft');
         saveState();
+      }
+    });
+    void fetchPlatformSettingsFromFirestoreRest().then((platformCfg) => {
+      if (!platformCfg) return;
+      if (platformCfg.nPassMonthlyPriceInr && platformCfg.nPassMonthlyPriceInr > 0) {
+        state.nPassMonthlyPriceInr = platformCfg.nPassMonthlyPriceInr;
+      }
+      if (platformCfg.paymentGateway && !runtimeGatewayConfig) {
+        runtimeGatewayConfig = { ...platformCfg.paymentGateway };
       }
     });
   }
@@ -866,7 +944,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       stories: sanitizeStoriesForViewer(visibleStories, user),
       categories: computeCategories(),
       nPassMonthlyPriceInr: state.nPassMonthlyPriceInr || NPASS_MONTHLY_PRICE_INR,
-      liveGatewayConnected: LIVE_GATEWAY_CONNECTED,
+      liveGatewayConnected: isLiveGatewayConnected(),
       sandboxModeEnabled: SANDBOX_PAYMENT_ALLOWED,
       user,
       orders: user ? state.orders.filter((o) => o.userId === user.id) : [],
@@ -1157,8 +1235,19 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   });
 
   // ---------------------------------------------------------------------------
-  // TICKET ORDER CREATION + VERIFICATION
+  // TICKET ORDER CREATION + VERIFICATION (Cashfree PG + HMAC Gateway Support)
   // ---------------------------------------------------------------------------
+  const resolveOrderReturnBaseUrl = (req: Request): string => {
+    const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl) return envUrl;
+    const protoHeader = req.headers['x-forwarded-proto'];
+    const proto = Array.isArray(protoHeader)
+      ? protoHeader[0]
+      : protoHeader?.split(',')[0]?.trim() || req.protocol || 'https';
+    const host = req.get('host') || 'goppokahini.in';
+    return `${proto}://${host}`;
+  };
+
   app.post('/api/orders', async (req: Request, res: Response) => {
     const user = await resolveAuthenticatedUser(req);
     if (!user) {
@@ -1172,6 +1261,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         ? req.body.paymentMethod
         : 'upi';
     const language: Language = req.body?.language === 'hi' ? 'hi' : 'bn';
+    const customerPhone =
+      typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim() : undefined;
 
     let amountInr = NPASS_MONTHLY_PRICE_INR;
     let itemTitle = 'N Pass Monthly Membership';
@@ -1192,6 +1283,11 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       storyId = targetStory.id;
     }
 
+    const gatewayCfg = resolveGatewayConfig();
+    const liveConnected = Boolean(
+      gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
+    );
+
     const order: OrderRecord = {
       orderId: `GK-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       userId: user.id,
@@ -1202,16 +1298,60 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       amountInr,
       paymentMethod,
       status: 'PENDING',
+      gatewayProvider: gatewayCfg.provider,
       createdAt: new Date().toISOString(),
     };
+
+    if (liveConnected && gatewayCfg.provider === 'cashfree' && amountInr > 0) {
+      try {
+        const publicBase = resolveOrderReturnBaseUrl(req);
+        const cfRes = await createCashfreeOrder({
+          keyId: gatewayCfg.keyId,
+          keySecret: gatewayCfg.keySecret,
+          cashfreeEnv: gatewayCfg.cashfreeEnv,
+          orderId: order.orderId,
+          amountInr,
+          customerId: user.firebaseUid || user.id,
+          customerName: user.name,
+          customerEmail: user.email,
+          customerPhone,
+          returnUrl: `${publicBase}/?cf_order_id={order_id}`,
+          notifyUrl: `${publicBase}/api/orders/webhook`,
+          orderNote: `Goppo Kahini - ${itemTitle}`,
+        });
+        order.gatewayOrderId = cfRes.cfOrderId;
+        order.paymentSessionId = cfRes.paymentSessionId;
+      } catch (err) {
+        order.status = 'FAILED';
+        order.failureReason = 'CASHFREE_ORDER_CREATION_FAILED';
+        state.orders.unshift(order);
+        saveState();
+        void syncOrderToFirestoreRest(order);
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to initialize Cashfree payment session.',
+          reason: 'CASHFREE_ORDER_CREATION_FAILED',
+          order,
+          liveGatewayConnected: true,
+          sandboxModeEnabled: SANDBOX_PAYMENT_ALLOWED,
+          gatewayProvider: 'cashfree',
+        });
+        return;
+      }
+    }
 
     state.orders.unshift(order);
     saveState();
     void syncOrderToFirestoreRest(order);
     res.json({
       order,
-      liveGatewayConnected: LIVE_GATEWAY_CONNECTED,
+      liveGatewayConnected: liveConnected,
       sandboxModeEnabled: SANDBOX_PAYMENT_ALLOWED,
+      gatewayProvider: gatewayCfg.provider,
+      paymentSessionId: order.paymentSessionId,
+      cashfreeMode: gatewayCfg.provider === 'cashfree' ? gatewayCfg.cashfreeEnv : undefined,
     });
   });
 
@@ -1293,7 +1433,12 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    if (!LIVE_GATEWAY_CONNECTED || !gatewayCfg.keySecret) {
+    const gatewayCfg = resolveGatewayConfig();
+    const liveConnected = Boolean(
+      gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
+    );
+
+    if (!liveConnected || !gatewayCfg.keySecret) {
       if (order.status === 'PENDING') {
         order.status = 'FAILED';
         order.failureReason = 'LIVE_GATEWAY_NOT_AUTHORIZED';
@@ -1306,6 +1451,103 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         orders: state.orders.filter((o) => o.userId === user.id),
       });
       return;
+    }
+
+    // Cashfree Server-to-Server PG Order & Payment Verification
+    if (gatewayCfg.provider === 'cashfree') {
+      try {
+        const cfOrder = await fetchCashfreeOrderStatus({
+          keyId: gatewayCfg.keyId,
+          keySecret: gatewayCfg.keySecret,
+          cashfreeEnv: gatewayCfg.cashfreeEnv,
+          orderId: order.orderId,
+        });
+
+        const cfStatus = String(cfOrder.order_status || '').toUpperCase();
+        if (cfStatus !== 'PAID') {
+          if (cfStatus === 'ACTIVE') {
+            res.status(402).json({
+              verified: false,
+              reason: 'PAYMENT_NOT_COMPLETED',
+              gatewayStatus: cfStatus,
+              order,
+              orders: state.orders.filter((o) => o.userId === user.id),
+            });
+            return;
+          }
+          order.status = 'FAILED';
+          order.failureReason = `CASHFREE_STATUS_${cfStatus || 'UNKNOWN'}`;
+          saveState();
+          void syncOrderToFirestoreRest(order);
+          res.status(400).json({
+            verified: false,
+            reason: order.failureReason,
+            gatewayStatus: cfStatus,
+            order,
+            orders: state.orders.filter((o) => o.userId === user.id),
+          });
+          return;
+        }
+
+        const cfCurrency = String(cfOrder.order_currency || '').trim().toUpperCase();
+        const cfAmount = Number(cfOrder.order_amount);
+        if (cfCurrency !== 'INR' || Number.isNaN(cfAmount) || Math.abs(cfAmount - order.amountInr) > 0.01) {
+          order.status = 'FAILED';
+          order.failureReason = 'AMOUNT_OR_CURRENCY_MISMATCH';
+          saveState();
+          res.status(400).json({
+            verified: false,
+            reason: 'AMOUNT_OR_CURRENCY_MISMATCH',
+            order,
+            orders: state.orders.filter((o) => o.userId === user.id),
+          });
+          return;
+        }
+
+        const payments = await fetchCashfreeOrderPayments({
+          keyId: gatewayCfg.keyId,
+          keySecret: gatewayCfg.keySecret,
+          cashfreeEnv: gatewayCfg.cashfreeEnv,
+          orderId: order.orderId,
+        });
+        const paidTx =
+          payments.find((p) => String(p.payment_status || '').toUpperCase() === 'SUCCESS') ||
+          payments[0];
+        const cfPaymentId = paidTx?.cf_payment_id
+          ? `cf_pay_${String(paidTx.cf_payment_id)}`
+          : `cf_ord_${String(cfOrder.cf_order_id || order.orderId)}`;
+
+        if (state.usedGatewayPaymentIds?.includes(cfPaymentId)) {
+          res.status(409).json({
+            verified: false,
+            reason: 'DUPLICATE_PAYMENT_ID',
+            order,
+            orders: state.orders.filter((o) => o.userId === user.id),
+          });
+          return;
+        }
+
+        grantVerifiedOrderEntitlement(order, user, {
+          isSandbox: false,
+          gatewayPaymentId: cfPaymentId,
+        });
+        res.json({
+          verified: true,
+          order,
+          user,
+          orders: state.orders.filter((o) => o.userId === user.id),
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          verified: false,
+          reason: 'CASHFREE_VERIFY_ERROR',
+          error: err instanceof Error ? err.message : 'Unable to verify Cashfree payment.',
+          order,
+          orders: state.orders.filter((o) => o.userId === user.id),
+        });
+        return;
+      }
     }
 
     const gatewayPaymentId =
@@ -1403,8 +1645,95 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   });
 
   app.post('/api/orders/webhook', (req: Request, res: Response) => {
+    const gatewayCfg = resolveGatewayConfig();
+    const liveConnected = Boolean(
+      gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
+    );
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+
+    const cfSigHeader = String(req.headers['x-webhook-signature'] || '').trim();
+    const cfTimestampHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
+
+    // Cashfree PG Webhook Path (x-webhook-signature + x-webhook-timestamp, Base64 HMAC)
+    if (cfSigHeader && cfTimestampHeader) {
+      const cfSecret = (gatewayCfg.webhookSecret || gatewayCfg.keySecret || '').trim();
+      if (!liveConnected || !cfSecret) {
+        res.status(503).json({ error: 'Cashfree webhook is not configured.' });
+        return;
+      }
+      if (
+        !rawBody ||
+        !verifyCashfreeWebhookSignature({
+          rawBody,
+          signatureHeader: cfSigHeader,
+          timestampHeader: cfTimestampHeader,
+          secret: cfSecret,
+        })
+      ) {
+        res.status(401).json({ error: 'Invalid Cashfree webhook signature.' });
+        return;
+      }
+
+      const cfOrder = req.body?.data?.order;
+      const cfPayment = req.body?.data?.payment;
+      const orderId = typeof cfOrder?.order_id === 'string' ? cfOrder.order_id.trim() : '';
+      const paymentStatus = String(cfPayment?.payment_status || '').toUpperCase();
+      const orderStatus = String(cfOrder?.order_status || '').toUpperCase();
+
+      if (!orderId) {
+        res.status(400).json({ error: 'Missing order_id in webhook payload.' });
+        return;
+      }
+
+      if (paymentStatus !== 'SUCCESS' && orderStatus !== 'PAID') {
+        res.json({ ok: true, ignored: true, status: paymentStatus || orderStatus });
+        return;
+      }
+
+      const order = state.orders.find((o) => o.orderId === orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (order.status === 'VERIFIED') {
+        res.json({ ok: true, alreadyVerified: true });
+        return;
+      }
+
+      const currency = String(
+        cfPayment?.payment_currency || cfOrder?.order_currency || '',
+      )
+        .trim()
+        .toUpperCase();
+      const amountInr = Number(cfPayment?.payment_amount ?? cfOrder?.order_amount);
+      if (currency !== 'INR' || Number.isNaN(amountInr) || Math.abs(amountInr - order.amountInr) > 0.01) {
+        res.status(400).json({ error: 'Amount or currency mismatch.' });
+        return;
+      }
+
+      const cfPayId = cfPayment?.cf_payment_id ? `cf_pay_${String(cfPayment.cf_payment_id)}` : '';
+      if (cfPayId && state.usedGatewayPaymentIds?.includes(cfPayId)) {
+        res.status(409).json({ error: 'Duplicate gateway payment ID.' });
+        return;
+      }
+
+      const ownerUser = state.users[order.userId];
+      if (!ownerUser) {
+        res.status(404).json({ error: 'Order owner not found.' });
+        return;
+      }
+
+      grantVerifiedOrderEntitlement(order, ownerUser, {
+        isSandbox: false,
+        gatewayPaymentId: cfPayId || undefined,
+      });
+      res.json({ ok: true, verified: true, orderId: order.orderId });
+      return;
+    }
+
+    // Standard / Razorpay Hex HMAC Webhook Path
     const webhookSecret = (gatewayCfg.webhookSecret || '').trim();
-    if (!LIVE_GATEWAY_CONNECTED || !webhookSecret) {
+    if (!liveConnected || !webhookSecret) {
       res.status(503).json({ error: 'Payment gateway webhook is not configured.' });
       return;
     }
@@ -1412,7 +1741,6 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     const sigHeader = String(
       req.headers['x-razorpay-signature'] || req.headers['x-gateway-signature'] || '',
     );
-    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
     if (!rawBody || !verifyWebhookHmacSignature(rawBody, sigHeader, webhookSecret)) {
       res.status(401).json({ error: 'Invalid webhook signature.' });
       return;
@@ -2763,18 +3091,30 @@ Respond with strictly valid JSON in this exact structure:
     if (nPassPrice && nPassPrice > 0) {
       state.nPassMonthlyPriceInr = nPassPrice;
     }
-    if (req.body?.paymentGateway) {
+    if (req.body?.paymentGateway && typeof req.body.paymentGateway === 'object') {
       const pg = req.body.paymentGateway;
-      process.env.PAYMENT_GATEWAY_ENABLED = pg.enabled !== false ? 'true' : 'false';
-      if (typeof pg.keyId === 'string') process.env.PAYMENT_GATEWAY_KEY_ID = pg.keyId.trim();
-      if (typeof pg.keySecret === 'string') process.env.PAYMENT_GATEWAY_KEY_SECRET = pg.keySecret.trim();
-      if (typeof pg.webhookSecret === 'string') process.env.PAYMENT_GATEWAY_WEBHOOK_SECRET = pg.webhookSecret.trim();
+      const prev = runtimeGatewayConfig;
+      const nextProvider: 'cashfree' | 'razorpay' | 'sandbox' =
+        pg.provider === 'razorpay' || pg.provider === 'sandbox' ? pg.provider : 'cashfree';
+      runtimeGatewayConfig = {
+        provider: nextProvider,
+        enabled: pg.enabled !== false,
+        keyId: typeof pg.keyId === 'string' ? pg.keyId.trim() : prev?.keyId || '',
+        keySecret:
+          typeof pg.keySecret === 'string' && pg.keySecret.trim()
+            ? pg.keySecret.trim()
+            : prev?.keySecret || '',
+        webhookSecret:
+          typeof pg.webhookSecret === 'string' ? pg.webhookSecret.trim() : prev?.webhookSecret || '',
+      };
     }
     saveState();
+    const effectiveCfg = resolveGatewayConfig();
     res.json({
       nPassMonthlyPriceInr: state.nPassMonthlyPriceInr || NPASS_MONTHLY_PRICE_INR,
       categories: computeCategories(),
-      paymentGatewayConfigured: Boolean(process.env.PAYMENT_GATEWAY_KEY_ID && process.env.PAYMENT_GATEWAY_KEY_SECRET),
+      paymentGatewayConfigured: Boolean(effectiveCfg.enabled && effectiveCfg.keyId && effectiveCfg.keySecret),
+      paymentGatewayProvider: effectiveCfg.provider,
     });
   });
 

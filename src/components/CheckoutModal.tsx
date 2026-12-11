@@ -10,6 +10,70 @@ import type {
 } from '../types/content';
 import type { UIStrings } from '../i18n/translations';
 
+interface CashfreeSdkInstance {
+  checkout: (options: {
+    paymentSessionId: string;
+    redirectTarget?: '_self' | '_blank' | '_top' | '_modal';
+  }) => Promise<{
+    error?: { message?: string; code?: string };
+    redirect?: boolean;
+    paymentDetails?: { paymentMessage?: string };
+  }>;
+}
+
+declare global {
+  interface Window {
+    Cashfree?: (config: { mode: 'production' | 'sandbox' }) => CashfreeSdkInstance;
+  }
+}
+
+let cashfreeSdkPromise: Promise<(config: { mode: 'production' | 'sandbox' }) => CashfreeSdkInstance> | null =
+  null;
+
+function loadCashfreeJsSdk(): Promise<
+  (config: { mode: 'production' | 'sandbox' }) => CashfreeSdkInstance
+> {
+  if (typeof window !== 'undefined' && typeof window.Cashfree === 'function') {
+    return Promise.resolve(window.Cashfree);
+  }
+  if (cashfreeSdkPromise) return cashfreeSdkPromise;
+
+  cashfreeSdkPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://sdk.cashfree.com/js/v3/cashfree.js"]',
+    );
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (window.Cashfree) resolve(window.Cashfree);
+        else reject(new Error('Cashfree SDK unavailable.'));
+      });
+      existing.addEventListener('error', () => {
+        cashfreeSdkPromise = null;
+        reject(new Error('Failed to load Cashfree Checkout SDK.'));
+      });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    script.async = true;
+    script.onload = () => {
+      if (window.Cashfree) {
+        resolve(window.Cashfree);
+      } else {
+        cashfreeSdkPromise = null;
+        reject(new Error('Cashfree SDK unavailable after load.'));
+      }
+    };
+    script.onerror = () => {
+      cashfreeSdkPromise = null;
+      reject(new Error('Failed to load Cashfree Checkout SDK.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return cashfreeSdkPromise;
+}
+
 interface CheckoutModalProps {
   isOpen: boolean;
   itemType: OrderItemType;
@@ -46,13 +110,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [checkoutState, setCheckoutState] = useState<CheckoutState>('ready');
   const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
+  const [cashfreeMode, setCashfreeMode] = useState<'production' | 'sandbox'>('production');
   const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [gatewayMessage, setGatewayMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setCheckoutState('ready');
       setActiveOrder(null);
+      setCashfreeMode('production');
       setSandboxBusy(false);
+      setGatewayMessage(null);
     }
   }, [isOpen, story?.id, itemType]);
 
@@ -61,7 +129,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const amountInr = itemType === 'npass_monthly' ? nPassPriceInr : story?.ticketPriceInr ?? 9;
   const itemTitle = itemType === 'npass_monthly' ? t.npass.title : story?.title ?? '';
 
-  const createBackendOrder = async (): Promise<OrderRecord | null> => {
+  interface CreatedOrderResponse {
+    order: OrderRecord;
+    liveGatewayConnected?: boolean;
+    gatewayProvider?: 'cashfree' | 'razorpay' | 'sandbox';
+    paymentSessionId?: string;
+    cashfreeMode?: 'production' | 'sandbox';
+    error?: string;
+  }
+
+  const createBackendOrder = async (): Promise<CreatedOrderResponse | null> => {
     const res = await fetch('/api/orders', {
       method: 'POST',
       headers: {
@@ -75,9 +152,55 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         language,
       }),
     });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.order as OrderRecord;
+    const data = (await res.json().catch(() => null)) as CreatedOrderResponse | null;
+    if (!res.ok) {
+      setGatewayMessage(data?.error || null);
+      if (data?.order) setActiveOrder(data.order);
+      return null;
+    }
+    if (data?.cashfreeMode === 'sandbox' || data?.cashfreeMode === 'production') {
+      setCashfreeMode(data.cashfreeMode);
+    }
+    return data;
+  };
+
+  const verifyOrderWithBackend = async (orderToVerify: OrderRecord) => {
+    const verifyRes = await fetch(`/api/orders/${orderToVerify.orderId}/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+    });
+    const verifyData = await verifyRes.json().catch(() => ({}));
+
+    if (verifyRes.ok && verifyData.verified) {
+      setActiveOrder(verifyData.order);
+      setGatewayMessage(null);
+      setCheckoutState('successful');
+      onOrderUpdated({
+        user: verifyData.user,
+        orders: verifyData.orders || [],
+        unlockedStory: story,
+      });
+    } else {
+      setActiveOrder(verifyData.order || orderToVerify);
+      if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED') {
+        setGatewayMessage(
+          language === 'hi'
+            ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "Verify Payment" पर क्लिक करें।'
+            : 'পেমেন্ট এখনো সম্পূর্ণ হয়নি। আপনি পেমেন্ট করে থাকলে নিচে "পেমেন্ট যাচাই করুন" বাটনে ক্লিক করুন।',
+        );
+      } else if (typeof verifyData?.error === 'string' && verifyData.error) {
+        setGatewayMessage(verifyData.error);
+      } else {
+        setGatewayMessage(null);
+      }
+      setCheckoutState('failed');
+      if (verifyData.orders) {
+        onOrderUpdated({ orders: verifyData.orders });
+      }
+    }
   };
 
   const handleStandardPaymentAttempt = async () => {
@@ -85,42 +208,55 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       onRequireLogin();
       return;
     }
+    setGatewayMessage(null);
     setCheckoutState('pending');
     try {
-      const created = activeOrder?.status === 'PENDING' ? activeOrder : await createBackendOrder();
-      if (!created) {
+      const createdRes =
+        activeOrder?.status === 'PENDING' && activeOrder.paymentSessionId
+          ? {
+              order: activeOrder,
+              gatewayProvider: activeOrder.gatewayProvider,
+              paymentSessionId: activeOrder.paymentSessionId,
+              cashfreeMode,
+            }
+          : await createBackendOrder();
+
+      if (!createdRes?.order) {
         setCheckoutState('failed');
         return;
       }
+
+      const created = createdRes.order;
       setActiveOrder(created);
 
-      // Brief verification step against backend payment endpoint
-      await new Promise((r) => setTimeout(r, 650));
-      const verifyRes = await fetch(`/api/orders/${created.orderId}/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-      });
-      const verifyData = await verifyRes.json();
-
-      if (verifyRes.ok && verifyData.verified) {
-        setActiveOrder(verifyData.order);
-        setCheckoutState('successful');
-        onOrderUpdated({
-          user: verifyData.user,
-          orders: verifyData.orders || [],
-          unlockedStory: story,
+      if (createdRes.gatewayProvider === 'cashfree' && createdRes.paymentSessionId) {
+        const CashfreeFactory = await loadCashfreeJsSdk();
+        const cashfree = CashfreeFactory({
+          mode: (createdRes.cashfreeMode || cashfreeMode) === 'sandbox' ? 'sandbox' : 'production',
         });
-      } else {
-        setActiveOrder(verifyData.order || created);
-        setCheckoutState('failed');
-        if (verifyData.orders) {
-          onOrderUpdated({ orders: verifyData.orders });
+        const cfResult = await cashfree.checkout({
+          paymentSessionId: createdRes.paymentSessionId,
+          redirectTarget: '_modal',
+        });
+
+        if (cfResult?.redirect) {
+          return;
         }
+        if (cfResult?.error) {
+          setGatewayMessage(cfResult.error.message || null);
+          setCheckoutState('failed');
+          return;
+        }
+
+        await verifyOrderWithBackend(created);
+        return;
       }
-    } catch {
+
+      // Non-Cashfree or unconfigured gateway fallback check against backend
+      await new Promise((r) => setTimeout(r, 450));
+      await verifyOrderWithBackend(created);
+    } catch (err) {
+      setGatewayMessage(err instanceof Error ? err.message : null);
       setCheckoutState('failed');
     }
   };
@@ -133,7 +269,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setSandboxBusy(true);
     setCheckoutState('pending');
     try {
-      const orderToVerify = activeOrder || (await createBackendOrder());
+      const created = activeOrder ? { order: activeOrder } : await createBackendOrder();
+      const orderToVerify = created?.order;
       if (!orderToVerify) {
         setCheckoutState('failed');
         setSandboxBusy(false);
@@ -168,6 +305,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleRetry = () => {
     setActiveOrder(null);
+    setGatewayMessage(null);
     setCheckoutState('ready');
   };
 
@@ -337,7 +475,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       <span>{t.checkout.gatewayNotAuthorizedTitle}</span>
                     </div>
                     <p className="text-xs text-[#A69E95] leading-relaxed">
-                      {t.checkout.gatewayNotAuthorizedBody}
+                      {gatewayMessage || t.checkout.gatewayNotAuthorizedBody}
                     </p>
                     {activeOrder && (
                       <p className="font-mono-num text-xs text-red-400 pt-1">
@@ -347,6 +485,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
 
                   <div className="flex flex-col sm:flex-row gap-2.5">
+                    {activeOrder?.gatewayProvider === 'cashfree' && activeOrder.status === 'PENDING' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setCheckoutState('pending');
+                          await verifyOrderWithBackend(activeOrder);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-sm font-semibold transition-all cursor-pointer"
+                      >
+                        <ShieldCheck className="h-4 w-4" />
+                        <span>{language === 'hi' ? 'भुगतान सत्यापित करें' : 'পেমেন্ট যাচাই করুন'}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={handleRetry}

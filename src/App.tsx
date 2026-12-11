@@ -453,6 +453,54 @@ export default function App() {
     };
   }, [authToken]);
 
+  // Verify Cashfree PG redirect return (?cf_order_id=GK-...) automatically
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authToken) return;
+    const params = new URLSearchParams(window.location.search);
+    const cfOrderId = params.get('cf_order_id')?.trim();
+    if (!cfOrderId || !/^GK-[A-Z0-9-]+$/i.test(cfOrderId)) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/orders/${encodeURIComponent(cfOrderId)}/verify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+        });
+        const data = await res.json().catch(() => null);
+        if (!cancelled && res.ok && data?.verified) {
+          if (data.user) setUser(data.user);
+          if (Array.isArray(data.orders)) setOrders(data.orders);
+          const boot = await fetch('/api/bootstrap', {
+            cache: 'no-store',
+            headers: { Authorization: `Bearer ${authToken}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (!cancelled && Array.isArray(boot?.stories)) {
+            setStories(boot.stories);
+          }
+        }
+      } catch {
+        // Silent fallback; user can verify inside Library/Checkout
+      } finally {
+        if (!cancelled && typeof window !== 'undefined') {
+          params.delete('cf_order_id');
+          const nextSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', nextUrl);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
   // Real-Time Firestore Listener + PWA Resume Refresh for Published Ad Configuration
   useEffect(() => {
     let unsubFirestore: (() => void) | null = null;

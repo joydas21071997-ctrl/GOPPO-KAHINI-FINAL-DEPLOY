@@ -511,3 +511,64 @@ export async function fetchPublishedAdSettingsFromFirestoreRest(): Promise<AdSet
     return null;
   }
 }
+
+export interface HydratedPlatformGatewaySetting {
+  provider: 'cashfree' | 'razorpay' | 'sandbox';
+  enabled: boolean;
+  keyId: string;
+  keySecret: string;
+  webhookSecret: string;
+}
+
+export async function fetchPlatformSettingsFromFirestoreRest(): Promise<{
+  nPassMonthlyPriceInr?: number;
+  paymentGateway?: HydratedPlatformGatewaySetting;
+} | null> {
+  const baseUrl = getDocBaseUrl();
+  const token = await resolveAuthToken();
+  if (!baseUrl || !token) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`${baseUrl}/settings/platform`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const doc = (await res.json()) as { fields?: Record<string, FirestoreValue> };
+    if (!doc?.fields) return null;
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(doc.fields)) {
+      decoded[k] = decodeValue(v);
+    }
+
+    const pgRaw = decoded.paymentGateway as Record<string, unknown> | undefined;
+    const paymentGateway: HydratedPlatformGatewaySetting | undefined =
+      pgRaw && typeof pgRaw === 'object'
+        ? {
+            provider:
+              pgRaw.provider === 'razorpay' || pgRaw.provider === 'sandbox'
+                ? pgRaw.provider
+                : 'cashfree',
+            enabled: Boolean(pgRaw.enabled),
+            keyId: typeof pgRaw.keyId === 'string' ? pgRaw.keyId.trim() : '',
+            keySecret: typeof pgRaw.keySecret === 'string' ? pgRaw.keySecret.trim() : '',
+            webhookSecret:
+              typeof pgRaw.webhookSecret === 'string' ? pgRaw.webhookSecret.trim() : '',
+          }
+        : undefined;
+
+    return {
+      nPassMonthlyPriceInr:
+        typeof decoded.nPassMonthlyPriceInr === 'number'
+          ? decoded.nPassMonthlyPriceInr
+          : undefined,
+      paymentGateway,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}

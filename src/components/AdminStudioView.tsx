@@ -333,7 +333,26 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         keySecret: pgKeySecret,
         webhookSecret: pgWebhookSecret,
       });
-      setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সরাসরি Firestore-এ সফলভাবে সংরক্ষিত হয়েছে!');
+      const idToken = await fbUser.getIdToken().catch(() => '');
+      if (idToken) {
+        await fetch('/api/admin/settings', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            paymentGateway: {
+              provider: pgProvider,
+              enabled: pgEnabled,
+              keyId: pgKeyId.trim(),
+              keySecret: pgKeySecret.trim(),
+              webhookSecret: pgWebhookSecret.trim(),
+            },
+          }),
+        }).catch(() => null);
+      }
+      setStatusBanner('পেমেন্ট গেটওয়ে (Cashfree / Razorpay) এপিআই সফলভাবে সংরক্ষিত ও সক্রিয় হয়েছে!');
     } catch (err) {
       console.error('Payment gateway direct save error:', err);
       setStatusBanner(`ত্রুটি: ${err instanceof Error ? err.message : String(err)}`);
@@ -4100,23 +4119,35 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#A69E95]">App ID / Key ID</label>
+                  <label className="text-xs font-semibold text-[#A69E95]">
+                    {pgProvider === 'cashfree' ? 'Cashfree App ID (Client ID)' : 'App ID / Key ID'}
+                  </label>
                   <input
                     type="text"
                     value={pgKeyId}
                     onChange={(e) => setPgKeyId(e.target.value)}
-                    placeholder="যেমন: CF123456... বা rzp_live_..."
+                    placeholder={
+                      pgProvider === 'cashfree'
+                        ? 'Cashfree App ID / Client ID এখানে দিন'
+                        : 'যেমন: rzp_live_...'
+                    }
                     className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
                   />
                 </div>
 
                 <div className="space-y-1.5 sm:col-span-2">
-                  <label className="text-xs font-semibold text-[#A69E95]">Secret Key (এপিআই সিক্রেট)</label>
+                  <label className="text-xs font-semibold text-[#A69E95]">
+                    {pgProvider === 'cashfree' ? 'Cashfree Secret Key (Client Secret)' : 'Secret Key (এপিআই সিক্রেট)'}
+                  </label>
                   <input
                     type="password"
                     value={pgKeySecret}
                     onChange={(e) => setPgKeySecret(e.target.value)}
-                    placeholder="আপনার সিক্রেট কি এখানে পেস্ট করুন"
+                    placeholder={
+                      pgProvider === 'cashfree'
+                        ? 'আপনার Cashfree Secret Key (cfsk_ma_prod_... / cfsk_ma_test_...)'
+                        : 'আপনার সিক্রেট কি এখানে পেস্ট করুন'
+                    }
                     className="w-full h-11 px-3.5 rounded-xl bg-[#09080B] border border-white/[0.08] text-sm font-mono text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
                   />
                 </div>
