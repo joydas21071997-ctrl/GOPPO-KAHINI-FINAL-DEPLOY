@@ -113,6 +113,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [cashfreeMode, setCashfreeMode] = useState<'production' | 'sandbox'>('production');
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [gatewayMessage, setGatewayMessage] = useState<string | null>(null);
+  const [paymentErrorKind, setPaymentErrorKind] = useState<'unconfigured' | 'pending_payment' | 'payment_failed'>('unconfigured');
 
   useEffect(() => {
     if (isOpen) {
@@ -121,12 +122,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setCashfreeMode('production');
       setSandboxBusy(false);
       setGatewayMessage(null);
+      setPaymentErrorKind('unconfigured');
     }
   }, [isOpen, story?.id, itemType]);
 
   if (!isOpen) return null;
 
-  const amountInr = itemType === 'npass_monthly' ? nPassPriceInr : story?.ticketPriceInr ?? 9;
+  const amountInr = itemType === 'npass_monthly' ? nPassPriceInr : story?.ticketPriceInr ?? 0;
   const itemTitle = itemType === 'npass_monthly' ? t.npass.title : story?.title ?? '';
 
   interface CreatedOrderResponse {
@@ -185,16 +187,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       });
     } else {
       setActiveOrder(verifyData.order || orderToVerify);
-      if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED') {
+      if (verifyData?.reason === 'LIVE_GATEWAY_NOT_AUTHORIZED' || verifyRes.status === 503) {
+        setPaymentErrorKind('unconfigured');
+        setGatewayMessage(null);
+      } else if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED' || verifyRes.status === 402) {
+        setPaymentErrorKind('pending_payment');
         setGatewayMessage(
           language === 'hi'
-            ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "Verify Payment" पर क्लिक करें।'
+            ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "भुगतान सत्यापित करें" पर क्लिक करें।'
             : 'পেমেন্ট এখনো সম্পূর্ণ হয়নি। আপনি পেমেন্ট করে থাকলে নিচে "পেমেন্ট যাচাই করুন" বাটনে ক্লিক করুন।',
         );
-      } else if (typeof verifyData?.error === 'string' && verifyData.error) {
-        setGatewayMessage(verifyData.error);
       } else {
-        setGatewayMessage(null);
+        setPaymentErrorKind('payment_failed');
+        setGatewayMessage(
+          typeof verifyData?.error === 'string' && verifyData.error
+            ? verifyData.error
+            : language === 'hi'
+              ? 'भुगतान पूरा नहीं हो सका। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
+              : 'পেমেন্ট সম্পন্ন হয়নি। কোনো পেইড পর্ব আনলক করা হয়নি।',
+        );
       }
       setCheckoutState('failed');
       if (verifyData.orders) {
@@ -243,7 +254,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           return;
         }
         if (cfResult?.error) {
-          setGatewayMessage(cfResult.error.message || null);
+          setPaymentErrorKind('payment_failed');
+          setGatewayMessage(
+            cfResult.error.message ||
+              (language === 'hi'
+                ? 'भुगतान रद्द या विफल हो गया। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
+                : 'পেমেন্ট বাতিল বা ব্যর্থ হয়েছে। কোনো পেইড পর্ব আনলক করা হয়নি।'),
+          );
           setCheckoutState('failed');
           return;
         }
@@ -466,13 +483,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
 
-              {/* STATE 3: PAYMENT FAILED + RETRY */}
+              {/* STATE 3: PAYMENT FAILED / PENDING VERIFICATION + RETRY */}
               {checkoutState === 'failed' && (
                 <div className="space-y-4">
-                  <div className="rounded-xl bg-gradient-to-b from-[#1C1216] to-[#120B0E] border border-red-500/30 p-4 space-y-2">
+                  <div
+                    className={`rounded-xl bg-gradient-to-b p-4 space-y-2 border ${
+                      paymentErrorKind === 'pending_payment'
+                        ? 'from-[#1B1810] to-[#12100B] border-amber-400/35'
+                        : 'from-[#1C1216] to-[#120B0E] border-red-500/30'
+                    }`}
+                  >
                     <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F2EB]">
-                      <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
-                      <span>{t.checkout.gatewayNotAuthorizedTitle}</span>
+                      <AlertCircle
+                        className={`h-4 w-4 shrink-0 ${
+                          paymentErrorKind === 'pending_payment' ? 'text-amber-300' : 'text-red-400'
+                        }`}
+                      />
+                      <span>
+                        {paymentErrorKind === 'pending_payment'
+                          ? language === 'hi'
+                            ? 'भुगतान लंबित है (सत्यापन प्रतीक्षित)'
+                            : 'পেমেন্ট পেন্ডিং আছে (যাচাই বাকি)'
+                          : paymentErrorKind === 'payment_failed'
+                            ? language === 'hi'
+                              ? 'भुगतान पूरा नहीं हुआ'
+                              : 'পেমেন্ট সম্পন্ন হয়নি'
+                            : t.checkout.gatewayNotAuthorizedTitle}
+                      </span>
                     </div>
                     <p className="text-xs text-[#A69E95] leading-relaxed">
                       {gatewayMessage || t.checkout.gatewayNotAuthorizedBody}

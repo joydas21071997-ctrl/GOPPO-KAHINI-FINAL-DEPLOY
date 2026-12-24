@@ -42,6 +42,7 @@ import {
   deleteStoryFromFirestoreRest,
   fetchPlatformSettingsFromFirestoreRest,
   fetchPublishedAdSettingsFromFirestoreRest,
+  fetchStoryFromFirestoreRest,
   hydrateCatalogFromFirestoreIfAvailable,
   syncAdSettingsToFirestoreRest,
   syncCategoryToFirestoreRest,
@@ -1269,13 +1270,26 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     let storyId: string | undefined;
 
     if (itemType === 'story_ticket') {
-      const targetStory = state.stories.find((s) => s.id === req.body?.storyId);
+      const requestedStoryId = typeof req.body?.storyId === 'string' ? req.body.storyId.trim() : '';
+      let targetStory = state.stories.find((s) => s.id === requestedStoryId);
+      if (!targetStory && requestedStoryId && !options.skipCloudHydration) {
+        const cloudStory = await fetchStoryFromFirestoreRest(requestedStoryId);
+        if (cloudStory && cloudStory.publicationStatus === 'published') {
+          targetStory = cloudStory;
+          state.stories.push(cloudStory);
+          saveState();
+        }
+      }
       if (!targetStory) {
         res.status(404).json({ error: 'Requested story was not found.' });
         return;
       }
       if (targetStory.accessPolicy === 'npass_included') {
         res.status(400).json({ error: 'This item is available exclusively via N Pass.' });
+        return;
+      }
+      if (targetStory.ticketPriceInr <= 0) {
+        res.status(400).json({ error: 'This story is already free to listen.' });
         return;
       }
       amountInr = targetStory.ticketPriceInr;
@@ -1316,7 +1330,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           customerEmail: user.email,
           customerPhone,
           returnUrl: `${publicBase}/?cf_order_id={order_id}`,
-          notifyUrl: `${publicBase}/api/orders/webhook`,
+          notifyUrl: `${publicBase}/api/cashfree/webhook`,
           orderNote: `Goppo Kahini - ${itemTitle}`,
         });
         order.gatewayOrderId = cfRes.cfOrderId;
@@ -1326,7 +1340,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         order.failureReason = 'CASHFREE_ORDER_CREATION_FAILED';
         state.orders.unshift(order);
         saveState();
-        void syncOrderToFirestoreRest(order);
+        void syncOrderToFirestoreRest(order, user);
         res.status(502).json({
           error:
             err instanceof Error
@@ -1344,7 +1358,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     state.orders.unshift(order);
     saveState();
-    void syncOrderToFirestoreRest(order);
+    void syncOrderToFirestoreRest(order, user);
     res.json({
       order,
       liveGatewayConnected: liveConnected,
@@ -1403,7 +1417,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     }
 
     saveState();
-    void syncOrderToFirestoreRest(order);
+    void syncOrderToFirestoreRest(order, user);
     if (order.itemType === 'story_ticket' && order.storyId && user.storyEntitlements?.[order.storyId]) {
       void syncEntitlementToFirestoreRest(user, user.storyEntitlements[order.storyId]);
     }
@@ -1478,7 +1492,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           order.status = 'FAILED';
           order.failureReason = `CASHFREE_STATUS_${cfStatus || 'UNKNOWN'}`;
           saveState();
-          void syncOrderToFirestoreRest(order);
+          void syncOrderToFirestoreRest(order, user);
           res.status(400).json({
             verified: false,
             reason: order.failureReason,
@@ -1495,6 +1509,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           order.status = 'FAILED';
           order.failureReason = 'AMOUNT_OR_CURRENCY_MISMATCH';
           saveState();
+          void syncOrderToFirestoreRest(order, user);
           res.status(400).json({
             verified: false,
             reason: 'AMOUNT_OR_CURRENCY_MISMATCH',
@@ -1510,9 +1525,36 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           cashfreeEnv: gatewayCfg.cashfreeEnv,
           orderId: order.orderId,
         });
-        const paidTx =
-          payments.find((p) => String(p.payment_status || '').toUpperCase() === 'SUCCESS') ||
-          payments[0];
+        const paidTx = payments.find(
+          (p) => String(p.payment_status || '').toUpperCase() === 'SUCCESS',
+        );
+        if (payments.length > 0 && !paidTx) {
+          res.status(402).json({
+            verified: false,
+            reason: 'PAYMENT_NOT_COMPLETED',
+            gatewayStatus: cfStatus,
+            order,
+            orders: state.orders.filter((o) => o.userId === user.id),
+          });
+          return;
+        }
+        if (paidTx) {
+          const txCurrency = String(paidTx.payment_currency || 'INR').trim().toUpperCase();
+          const txAmount = Number(paidTx.payment_amount ?? order.amountInr);
+          if (txCurrency !== 'INR' || Number.isNaN(txAmount) || Math.abs(txAmount - order.amountInr) > 0.01) {
+            order.status = 'FAILED';
+            order.failureReason = 'AMOUNT_OR_CURRENCY_MISMATCH';
+            saveState();
+            void syncOrderToFirestoreRest(order, user);
+            res.status(400).json({
+              verified: false,
+              reason: 'AMOUNT_OR_CURRENCY_MISMATCH',
+              order,
+              orders: state.orders.filter((o) => o.userId === user.id),
+            });
+            return;
+          }
+        }
         const cfPaymentId = paidTx?.cf_payment_id
           ? `cf_pay_${String(paidTx.cf_payment_id)}`
           : `cf_ord_${String(cfOrder.cf_order_id || order.orderId)}`;
@@ -1644,7 +1686,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   });
 
-  app.post('/api/orders/webhook', (req: Request, res: Response) => {
+  const handlePaymentWebhook = (req: Request, res: Response) => {
     const gatewayCfg = resolveGatewayConfig();
     const liveConnected = Boolean(
       gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
@@ -1654,8 +1696,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     const cfSigHeader = String(req.headers['x-webhook-signature'] || '').trim();
     const cfTimestampHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
 
-    // Cashfree PG Webhook Path (x-webhook-signature + x-webhook-timestamp, Base64 HMAC)
-    if (cfSigHeader && cfTimestampHeader) {
+    // Cashfree PG Webhook Path (x-webhook-signature + x-webhook-timestamp, Base64 HMAC-SHA256)
+    if (cfSigHeader || cfTimestampHeader || req.path === '/api/cashfree/webhook') {
       const cfSecret = (gatewayCfg.webhookSecret || gatewayCfg.keySecret || '').trim();
       if (!liveConnected || !cfSecret) {
         res.status(503).json({ error: 'Cashfree webhook is not configured.' });
@@ -1663,6 +1705,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       }
       if (
         !rawBody ||
+        !cfSigHeader ||
+        !cfTimestampHeader ||
         !verifyCashfreeWebhookSignature({
           rawBody,
           signatureHeader: cfSigHeader,
@@ -1676,17 +1720,13 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
       const cfOrder = req.body?.data?.order;
       const cfPayment = req.body?.data?.payment;
+      const eventType = String(req.body?.type || '').toUpperCase();
       const orderId = typeof cfOrder?.order_id === 'string' ? cfOrder.order_id.trim() : '';
       const paymentStatus = String(cfPayment?.payment_status || '').toUpperCase();
       const orderStatus = String(cfOrder?.order_status || '').toUpperCase();
 
       if (!orderId) {
         res.status(400).json({ error: 'Missing order_id in webhook payload.' });
-        return;
-      }
-
-      if (paymentStatus !== 'SUCCESS' && orderStatus !== 'PAID') {
-        res.json({ ok: true, ignored: true, status: paymentStatus || orderStatus });
         return;
       }
 
@@ -1697,6 +1737,33 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       }
       if (order.status === 'VERIFIED') {
         res.json({ ok: true, alreadyVerified: true });
+        return;
+      }
+
+      const isFailureEvent =
+        paymentStatus === 'FAILED' ||
+        paymentStatus === 'CANCELLED' ||
+        paymentStatus === 'USER_DROPPED' ||
+        paymentStatus === 'VOID' ||
+        orderStatus === 'EXPIRED' ||
+        orderStatus === 'TERMINATED' ||
+        eventType.includes('FAILED') ||
+        eventType.includes('USER_DROPPED');
+
+      if (isFailureEvent) {
+        if (order.status === 'PENDING') {
+          order.status = 'FAILED';
+          order.failureReason = `CASHFREE_WEBHOOK_${paymentStatus || orderStatus || 'FAILED'}`;
+          saveState();
+          const ownerUser = state.users[order.userId];
+          void syncOrderToFirestoreRest(order, ownerUser);
+        }
+        res.json({ ok: true, failed: true, orderId: order.orderId, status: paymentStatus || orderStatus });
+        return;
+      }
+
+      if (paymentStatus !== 'SUCCESS' && orderStatus !== 'PAID') {
+        res.json({ ok: true, ignored: true, status: paymentStatus || orderStatus || eventType });
         return;
       }
 
@@ -1782,7 +1849,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       gatewayPaymentId: gatewayPaymentId || undefined,
     });
     res.json({ ok: true, verified: true, orderId: order.orderId });
-  });
+  };
+
+  app.post('/api/cashfree/webhook', handlePaymentWebhook);
+  app.post('/api/orders/webhook', handlePaymentWebhook);
 
   app.post('/api/orders/:orderId/sandbox-verify', async (req: Request, res: Response) => {
     if (!SANDBOX_PAYMENT_ALLOWED) {
@@ -1849,10 +1919,21 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         ? story.episodes[0]
         : undefined;
 
-    // Free content, free preview episodes, and Admin/Staff previews do not consume paid ticket listens
+    const hasPermanentCashfreeUnlock = state.orders.some(
+      (o) =>
+        o.userId === user.id &&
+        o.itemType === 'story_ticket' &&
+        o.storyId === story.id &&
+        o.status === 'VERIFIED' &&
+        o.gatewayProvider === 'cashfree' &&
+        !o.isSandboxVerification,
+    );
+
+    // Free content, free preview episodes, verified Cashfree permanent unlocks, and Admin/Staff previews do not expire
     if (
       story.ticketPriceInr <= 0 ||
       Boolean(requestedEpisode?.isFree) ||
+      hasPermanentCashfreeUnlock ||
       user.role === 'admin' ||
       hasStaffPermission(user, 'manage_stories')
     ) {
@@ -1981,7 +2062,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    const story = state.stories.find((s) => s.id === storyId);
+    let story = state.stories.find((s) => s.id === storyId);
+    if (!story && storyId && !options.skipCloudHydration) {
+      const cloudStory = await fetchStoryFromFirestoreRest(storyId);
+      if (cloudStory && cloudStory.publicationStatus === 'published') {
+        story = cloudStory;
+        state.stories.push(cloudStory);
+        saveState();
+      }
+    }
     if (!story) {
       res.status(404).json({ error: 'Story not found.' });
       return;

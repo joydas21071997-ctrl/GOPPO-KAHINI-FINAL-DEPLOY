@@ -12,7 +12,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import type { Episode, PlaybackProgress, StoryItem, UserProfile } from '../types/content';
+import type { Episode, OrderRecord, PlaybackProgress, StoryItem, UserProfile } from '../types/content';
 import type { UIStrings } from '../i18n/translations';
 import {
   getRemainingListens,
@@ -34,6 +34,7 @@ interface EpisodeDetailsViewProps {
   t: UIStrings;
   user: UserProfile | null;
   authToken?: string | null;
+  orders?: OrderRecord[];
   progress?: PlaybackProgress[];
   activeTrackId?: string;
   isPlaying: boolean;
@@ -53,6 +54,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   t,
   user,
   authToken,
+  orders = [],
   progress = [],
   activeTrackId,
   isPlaying,
@@ -306,11 +308,20 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
                         ? `অ্যাডমিন প্রিভিউ — সাধারণ শ্রোতাদের জন্য এই পর্বটি ₹${story.ticketPriceInr} টিকিটে লক করা আছে।`
                         : t.storyDetails.unlockedViaTicket}
                   </p>
-                  {typeof remainingListens === 'number' && remainingListens > 0 && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300 font-mono-num">
-                      {t.storyDetails.remainingListensPrefix} {remainingListens}/2
-                    </span>
-                  )}
+                  {!orders.some(
+                    (o) =>
+                      o.itemType === 'story_ticket' &&
+                      o.storyId === story.id &&
+                      o.status === 'VERIFIED' &&
+                      o.gatewayProvider === 'cashfree' &&
+                      !o.isSandboxVerification,
+                  ) &&
+                    typeof remainingListens === 'number' &&
+                    remainingListens > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300 font-mono-num">
+                        {t.storyDetails.remainingListensPrefix} {remainingListens}/2
+                      </span>
+                    )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">

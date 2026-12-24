@@ -61,7 +61,21 @@ export function detectCashfreeEnvironment(
   return isProductionFallback ? 'production' : 'sandbox';
 }
 
-export function getCashfreeBaseUrl(env: CashfreeEnvironment): string {
+const ALLOWED_CASHFREE_HOSTS = new Set(['api.cashfree.com', 'sandbox.cashfree.com']);
+
+export function getCashfreeBaseUrl(env: CashfreeEnvironment, explicitApiUrl?: string): string {
+  const candidate = (explicitApiUrl || process.env.CASHFREE_API_URL || '').trim().replace(/\/+$/, '');
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === 'https:' && ALLOWED_CASHFREE_HOSTS.has(parsed.hostname.toLowerCase())) {
+        const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/pg';
+        return `${parsed.origin}${cleanPath}`;
+      }
+    } catch {
+      // Fall back to canonical environment URL
+    }
+  }
   return env === 'sandbox' ? 'https://sandbox.cashfree.com/pg' : 'https://api.cashfree.com/pg';
 }
 

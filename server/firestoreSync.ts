@@ -353,12 +353,47 @@ export async function deleteEditorFromFirestoreRest(
   await deleteDoc(`editors/${encodeURIComponent(uid)}`, bearerToken);
 }
 
-export async function syncOrderToFirestoreRest(order: OrderRecord): Promise<void> {
+export async function syncOrderToFirestoreRest(
+  order: OrderRecord,
+  user?: UserProfile,
+): Promise<void> {
   const safeOrderId = order.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const firestoreUserId = user?.firebaseUid || order.userId;
   await patchDoc(`orders/${encodeURIComponent(safeOrderId)}`, {
     ...order,
+    userId: firestoreUserId,
     orderId: safeOrderId,
   });
+}
+
+export async function fetchStoryFromFirestoreRest(storyId: string): Promise<StoryItem | null> {
+  const cleanId = (storyId || '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) return null;
+  const baseUrl = getDocBaseUrl();
+  if (!baseUrl) return null;
+
+  const token = await getCloudMetadataAccessToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}/stories/${encodeURIComponent(cleanId)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { fields?: Record<string, FirestoreValue> };
+    if (!data.fields) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data.fields)) {
+      out[k] = decodeValue(v);
+    }
+    if (!out.id || !out.title || typeof out.ticketPriceInr !== 'number') return null;
+    return out as unknown as StoryItem;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function syncEntitlementToFirestoreRest(

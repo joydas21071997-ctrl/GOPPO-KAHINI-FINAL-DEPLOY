@@ -234,6 +234,10 @@ export default function App() {
     story?: StoryItem;
   }>({ open: false, itemType: 'story_ticket' });
   const [listenLimitReachedStory, setListenLimitReachedStory] = useState<StoryItem | null>(null);
+  const [cfReturnNotice, setCfReturnNotice] = useState<{
+    kind: 'success' | 'pending' | 'failed';
+    message: string;
+  } | null>(null);
 
   // Share Modal State (used from Hero)
   const [heroShareStory, setHeroShareStory] = useState<StoryItem | null>(null);
@@ -490,6 +494,34 @@ export default function App() {
             .catch(() => null);
           if (!cancelled && Array.isArray(boot?.stories)) {
             setStories(boot.stories);
+          }
+          if (!cancelled) {
+            setCfReturnNotice({
+              kind: 'success',
+              message:
+                language === 'hi'
+                  ? `भुगतान सफल (${cfOrderId})। आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।`
+                  : `পেমেন্ট সফল হয়েছে (${cfOrderId})। এই গল্পের সকল পর্ব স্থায়ীভাবে আনলক হয়েছে।`,
+            });
+          }
+        } else if (!cancelled) {
+          if (Array.isArray(data?.orders)) setOrders(data.orders);
+          if (res.status === 402 || data?.reason === 'PAYMENT_NOT_COMPLETED') {
+            setCfReturnNotice({
+              kind: 'pending',
+              message:
+                language === 'hi'
+                  ? `भुगतान अभी लंबित है (${cfOrderId})। पुष्टि होने पर कहानी अपने आप अनलॉक हो जाएगी।`
+                  : `পেমেন্ট এখনো পেন্ডিং আছে (${cfOrderId})। যাচাই সম্পন্ন হলে গল্পটি স্বয়ংক্রিয়ভাবে আনলক হবে।`,
+            });
+          } else {
+            setCfReturnNotice({
+              kind: 'failed',
+              message:
+                language === 'hi'
+                  ? `भुगतान पूरा नहीं हुआ (${cfOrderId})। कोई भी पेड एपिसोड अनलॉक नहीं हुआ है।`
+                  : `পেমেন্ট সম্পন্ন হয়নি (${cfOrderId})। কোনো পেইড পর্ব আনলক হয়নি।`,
+            });
           }
         }
       } catch {
@@ -1322,6 +1354,27 @@ export default function App() {
       />
 
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7">
+        {cfReturnNotice && (
+          <div
+            role="status"
+            className={`mb-4 rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-sm ${
+              cfReturnNotice.kind === 'success'
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                : cfReturnNotice.kind === 'pending'
+                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                  : 'bg-red-500/15 border-red-500/35 text-red-200'
+            }`}
+          >
+            <span>{cfReturnNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setCfReturnNotice(null)}
+              className="text-xs font-semibold px-2 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] cursor-pointer shrink-0"
+            >
+              ×
+            </button>
+          </div>
+        )}
         {loading ? (
           <div className="py-24 flex flex-col items-center justify-center space-y-4">
             <div className="h-9 w-9 rounded-full border-2 border-[#EF4444] border-t-transparent animate-spin" />
@@ -1924,6 +1977,7 @@ export default function App() {
                   t={t}
                   user={user}
                   authToken={authToken}
+                  orders={orders}
                   progress={progress}
                   activeTrackId={activeTrackId}
                   isPlaying={isPlaying}
@@ -1976,6 +2030,7 @@ export default function App() {
                   t={t}
                   user={user}
                   authToken={authToken}
+                  orders={orders}
                   progress={progress}
                   activeTrackId={activeTrackId}
                   isPlaying={isPlaying}
