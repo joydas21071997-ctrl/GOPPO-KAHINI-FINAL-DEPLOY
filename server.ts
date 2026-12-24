@@ -1888,7 +1888,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         return;
       }
       res.status(403).json({
-        error: 'এই ₹9 টিকিটে সর্বোচ্চ ২ বার পূর্ণ শোনা সম্পন্ন হয়েছে। ৩য় বার শুনতে অনুগ্রহ করে পুনরায় পেমেন্ট করুন।',
+        error: `এই ₹${story.ticketPriceInr} টিকিটে সর্বোচ্চ ২ বার পূর্ণ শোনা সম্পন্ন হয়েছে। ৩য় বার শুনতে অনুগ্রহ করে পুনরায় পেমেন্ট করুন।`,
         accessExpired: true,
         remainingListens: 0,
         totalListensUsed: ent?.totalListensUsed ?? 0,

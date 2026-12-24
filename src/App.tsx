@@ -351,32 +351,6 @@ export default function App() {
         }
       } catch {
         // Fallback for static Firebase Hosting deployment where Express server is not running:
-        if (isFirebaseConfigured && db) {
-          try {
-            const publishedStoriesQuery = query(
-              collection(db, 'stories'),
-              where('publicationStatus', '==', 'published'),
-            );
-            const snap = await getDocs(publishedStoriesQuery);
-            if (!snap.empty) {
-              const cloudStories: StoryItem[] = [];
-              snap.forEach((docSnap) => {
-                const d = docSnap.data() as StoryItem;
-                if (d && d.id && d.title) cloudStories.push(d);
-              });
-              storiesData = cloudStories;
-            } else {
-              // If catalog categories exist in Firestore, demo stories were deliberately removed
-              const catsSnap = await getDocs(collection(db, 'categories')).catch(() => null);
-              if (catsSnap && !catsSnap.empty) {
-                storiesData = [];
-              }
-            }
-          } catch {
-            // Keep INITIAL_STORIES fallback
-          }
-        }
-
         if (isFirebaseConfigured && auth) {
           try {
             await auth.authStateReady();
@@ -388,6 +362,40 @@ export default function App() {
             }
           } catch {
             // Keep unauthenticated guest view if Firebase Auth restoration fails
+          }
+        }
+
+        if (isFirebaseConfigured && db) {
+          try {
+            const publishedStoriesQuery = query(
+              collection(db, 'stories'),
+              where('publicationStatus', '==', 'published'),
+            );
+            const snap = await getDocs(publishedStoriesQuery);
+            if (!snap.empty) {
+              const cloudStories: StoryItem[] = [];
+              snap.forEach((docSnap) => {
+                const d = docSnap.data() as StoryItem;
+                if (d && d.id && d.title) {
+                  const entitled = hasVerifiedStoryAccess(fetchedUser, d);
+                  const safeEpisodes = (d.episodes || []).map((ep) => {
+                    if (isFreeStory(d) || Boolean(ep.isFree) || entitled) return ep;
+                    const { audioUrl: _a, videoUrl: _v, ...safeEp } = ep;
+                    return safeEp;
+                  });
+                  cloudStories.push({ ...d, episodes: safeEpisodes });
+                }
+              });
+              storiesData = cloudStories;
+            } else {
+              // If catalog categories exist in Firestore, demo stories were deliberately removed
+              const catsSnap = await getDocs(collection(db, 'categories')).catch(() => null);
+              if (catsSnap && !catsSnap.empty) {
+                storiesData = [];
+              }
+            }
+          } catch {
+            // Keep INITIAL_STORIES fallback
           }
         }
       }
@@ -2191,6 +2199,7 @@ export default function App() {
         adSettings={adSettings}
         isAdFreeUser={user?.membership.status === 'ACTIVE'}
         onSelectEpisode={(s, ep) => handlePlayEpisode(s, ep, 0)}
+        onRequireUnlock={handleBuyTicket}
         onEpisodeComplete={handleEpisodeComplete}
         onPlayingStateChange={setIsPlaying}
         onProgressSync={handleProgressSync}

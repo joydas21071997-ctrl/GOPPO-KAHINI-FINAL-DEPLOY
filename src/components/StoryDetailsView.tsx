@@ -60,6 +60,10 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
   const [shareOpen, setShareOpen] = useState(false);
 
   const openAuthorizedEpisodeVideo = async (ep: Episode) => {
+    if (!hasFullAccess && !isEpisodeFree(story, ep)) {
+      onBuyTicket(story);
+      return;
+    }
     const rawUrl = ep.videoUrl || '';
     if (!rawUrl) return;
     if (!rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
@@ -380,7 +384,11 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <p className="text-sm text-red-400">
-                    {hasTicket ? t.storyDetails.unlockedViaTicket : t.storyDetails.unlockedViaNPass}
+                    {user?.role === 'admin'
+                      ? `অ্যাডমিন প্রিভিউ — সাধারণ শ্রোতাদের জন্য পেইড পর্বগুলো ₹${story.ticketPriceInr} টিকিটে লক করা আছে।`
+                      : hasTicket
+                        ? t.storyDetails.unlockedViaTicket
+                        : t.storyDetails.unlockedViaNPass}
                   </p>
                   {typeof remainingListens === 'number' && remainingListens > 0 && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300 font-mono-num">
@@ -505,6 +513,12 @@ export const StoryDetailsView: React.FC<StoryDetailsViewProps> = ({
                     {!isFree && epIsFree && (
                       <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
                         {t.badges.free}
+                      </span>
+                    )}
+                    {user?.role === 'admin' && !isFree && !epIsFree && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] font-semibold text-amber-300">
+                        <Lock className="h-2.5 w-2.5" />
+                        অ্যাডমিন প্রিভিউ (শ্রোতাদের জন্য ₹{story.ticketPriceInr} লক)
                       </span>
                     )}
                   </div>

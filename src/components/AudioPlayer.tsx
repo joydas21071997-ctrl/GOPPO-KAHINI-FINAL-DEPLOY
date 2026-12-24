@@ -34,6 +34,7 @@ interface AudioPlayerProps {
   adSettings?: AdSettings;
   isAdFreeUser?: boolean;
   onSelectEpisode: (story: StoryItem, episode: Episode) => void;
+  onRequireUnlock?: (story: StoryItem) => void;
   onEpisodeComplete?: (story: StoryItem, episode: Episode) => void;
   onPlayingStateChange: (playing: boolean) => void;
   onProgressSync: (payload: {
@@ -64,6 +65,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   adSettings,
   isAdFreeUser = false,
   onSelectEpisode,
+  onRequireUnlock,
   onEpisodeComplete,
   onPlayingStateChange,
   onProgressSync,
@@ -91,11 +93,26 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   const [audioSrc, setAudioSrc] = useState<string>('');
   const [activeVideoSrc, setActiveVideoSrc] = useState<string | undefined>(undefined);
 
+  const isTrackAuthorized = track
+    ? track.isTrailer || isEpisodeFree(track.story, track.episode) || canPlayEpisodes
+    : false;
+
   useEffect(() => {
     let cancelled = false;
     if (!track) {
       setAudioSrc('');
       setActiveVideoSrc(undefined);
+      return;
+    }
+
+    if (!isTrackAuthorized) {
+      audioRef.current?.pause();
+      setPlaying(false);
+      onPlayingStateChange(false);
+      setAudioSrc('');
+      setActiveVideoSrc(undefined);
+      setAudioError(`এই পর্বটি শুনতে ₹${track.story.ticketPriceInr} টিকিট কিনুন।`);
+      onRequireUnlock?.(track.story);
       return;
     }
 
@@ -119,6 +136,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
           ? `/api/audio/${track.story.id}/trailer/trailer.wav`
           : `/api/audio/${track.story.id}/episode/${track.episode?.id}.wav`);
       let nextVideo = rawVideo;
+      let accessDenied = false;
 
       if (audioNeedsAuth) {
         try {
@@ -138,13 +156,16 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
           if (res.ok) {
             const data = await res.json();
             if (data?.streamUrl) nextAudio = data.streamUrl;
+          } else if (res.status === 401 || res.status === 403) {
+            accessDenied = true;
+            nextAudio = '';
           }
         } catch {
           // Falls back to server-checked endpoint
         }
       }
 
-      if (videoNeedsAuth) {
+      if (videoNeedsAuth && !accessDenied) {
         try {
           const res = await fetch('/api/media/authorize', {
             method: 'POST',
@@ -162,6 +183,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
           if (res.ok) {
             const data = await res.json();
             if (data?.streamUrl) nextVideo = data.streamUrl;
+          } else if (res.status === 401 || res.status === 403) {
+            nextVideo = undefined;
+            if (!nextAudio) accessDenied = true;
           }
         } catch {
           // Non-fatal
@@ -169,6 +193,15 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       }
 
       if (!cancelled) {
+        if (accessDenied) {
+          setPlaying(false);
+          onPlayingStateChange(false);
+          setAudioSrc('');
+          setActiveVideoSrc(undefined);
+          setAudioError(`এই পর্বটি শুনতে ₹${track.story.ticketPriceInr} টিকিট কিনুন।`);
+          onRequireUnlock?.(track.story);
+          return;
+        }
         setAudioSrc(nextAudio);
         setActiveVideoSrc(nextVideo);
       }
@@ -178,7 +211,19 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [trackId, track?.isTrailer, track?.episode?.audioUrl, track?.episode?.videoUrl, authToken]);
+  }, [
+    trackId,
+    track?.story.id,
+    track?.story.ticketPriceInr,
+    track?.isTrailer,
+    track?.episode?.isFree,
+    track?.episode?.number,
+    track?.episode?.audioUrl,
+    track?.episode?.videoUrl,
+    isTrackAuthorized,
+    canPlayEpisodes,
+    authToken,
+  ]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -278,8 +323,15 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     !track.isTrailer && Boolean(nextEp) && (canPlayEpisodes || isEpisodeFree(track.story, nextEp));
 
   const togglePlay = async () => {
+    if (!isTrackAuthorized) {
+      audioRef.current?.pause();
+      setPlaying(false);
+      onPlayingStateChange(false);
+      onRequireUnlock?.(track.story);
+      return;
+    }
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !audioSrc) return;
     if (audio.paused) {
       try {
         await audio.play();
@@ -357,8 +409,10 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             completedTrackRef.current = trackId;
             onEpisodeComplete?.(track.story, track.episode);
           }
-          if (hasNextEp) {
-            onSelectEpisode(track.story, track.story.episodes[currentEpIndex + 1]);
+          if (hasNextEp && nextEp) {
+            onSelectEpisode(track.story, nextEp);
+          } else if (!track.isTrailer && nextEp && !hasNextEp) {
+            onRequireUnlock?.(track.story);
           }
         }}
         onError={() => {
@@ -419,7 +473,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
             {/* Center Artwork or Video Player */}
             <div className="my-6 flex flex-col items-center text-center space-y-5 w-full">
-              {activeVideoSrc ? (
+              {isTrackAuthorized && activeVideoSrc ? (
                 <div
                   onContextMenu={(e) => e.preventDefault()}
                   className="w-full max-w-2xl aspect-video rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl bg-black select-none"
@@ -543,15 +597,28 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
                 <button
                   type="button"
-                  disabled={!hasNextEp}
-                  onClick={() =>
-                    hasNextEp &&
-                    onSelectEpisode(track.story, track.story.episodes[currentEpIndex + 1])
-                  }
+                  disabled={!nextEp}
+                  onClick={() => {
+                    if (!nextEp) return;
+                    if (hasNextEp) {
+                      onSelectEpisode(track.story, nextEp);
+                    } else {
+                      onRequireUnlock?.(track.story);
+                    }
+                  }}
                   aria-label={t.player.nextEpisode}
+                  title={
+                    nextEp && !hasNextEp
+                      ? `পর্ব #${nextEp.number} আনলক করতে ₹${track.story.ticketPriceInr} টিকিট কিনুন`
+                      : t.player.nextEpisode
+                  }
                   className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[#F5F2EB] disabled:opacity-20 hover:bg-white/[0.06] cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <SkipForward className="h-5 w-5" />
+                  {nextEp && !hasNextEp ? (
+                    <Lock className="h-4 w-4 text-[#EF4444]" />
+                  ) : (
+                    <SkipForward className="h-5 w-5" />
+                  )}
                 </button>
               </div>
 
@@ -687,7 +754,20 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
             {/* Controls */}
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {activeVideoSrc && (
+              {!track.isTrailer && nextEp && !hasNextEp && (
+                <button
+                  type="button"
+                  onClick={() => onRequireUnlock?.(track.story)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-[11px] font-semibold text-amber-200 cursor-pointer transition-all"
+                >
+                  <Lock className="h-3 w-3 text-amber-300" />
+                  <span className="hidden sm:inline">
+                    পর্ব {nextEp.number} আনলক · ₹{track.story.ticketPriceInr}
+                  </span>
+                </button>
+              )}
+
+              {isTrackAuthorized && activeVideoSrc && (
                 <button
                   type="button"
                   onClick={() => setExpanded(true)}

@@ -362,7 +362,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="flex items-center justify-between gap-4 text-xs">
                   <span className="text-[#A69E95]">{t.checkout.accessTermsLabel}</span>
                   <span className="text-emerald-300 font-medium text-right">
-                    {t.checkout.accessTermsAdFree}
+                    {t.checkout.accessTermsAdFree.replace('{price}', `₹${amountInr}`)}
                   </span>
                 </div>
               </>

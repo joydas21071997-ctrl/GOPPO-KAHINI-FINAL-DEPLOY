@@ -70,6 +70,10 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
   const [shareOpen, setShareOpen] = useState(false);
 
   const openAuthorizedVideoTheater = async () => {
+    if (!canPlayCurrentEpisode) {
+      onBuyTicket(story);
+      return;
+    }
     const rawUrl = episode.videoUrl || '';
     if (!rawUrl) return;
     if (!rawUrl.startsWith('/api/uploads/') || rawUrl.includes('mt=')) {
@@ -162,7 +166,7 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
       />
 
       {/* Video Theater for Video Episodes */}
-      {videoTheaterOpen && (authorizedVideoUrl || episode.videoUrl) && (
+      {videoTheaterOpen && canPlayCurrentEpisode && (authorizedVideoUrl || episode.videoUrl) && (
         <div className="rounded-2xl bg-black border border-red-500/30 overflow-hidden shadow-2xl p-4 sm:p-6 space-y-3">
           <div className="flex items-center justify-between text-xs sm:text-sm">
             <div className="flex items-center gap-2 text-red-400 font-semibold">
@@ -296,7 +300,11 @@ export const EpisodeDetailsView: React.FC<EpisodeDetailsViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
                   <p className="text-sm text-emerald-300 font-medium">
-                    {epIsFree ? t.storyDetails.freeAccessNote : t.storyDetails.unlockedViaTicket}
+                    {epIsFree
+                      ? t.storyDetails.freeAccessNote
+                      : user?.role === 'admin'
+                        ? `অ্যাডমিন প্রিভিউ — সাধারণ শ্রোতাদের জন্য এই পর্বটি ₹${story.ticketPriceInr} টিকিটে লক করা আছে।`
+                        : t.storyDetails.unlockedViaTicket}
                   </p>
                   {typeof remainingListens === 'number' && remainingListens > 0 && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300 font-mono-num">
