@@ -40,9 +40,10 @@ import {
 import {
   deleteEditorFromFirestoreRest,
   deleteStoryFromFirestoreRest,
+  fetchOrderLookupFromFirestoreRest,
   fetchPlatformSettingsFromFirestoreRest,
   fetchPublishedAdSettingsFromFirestoreRest,
-  fetchStoryFromFirestoreRest,
+  fetchStoryLookupFromFirestoreRest,
   hydrateCatalogFromFirestoreIfAvailable,
   syncAdSettingsToFirestoreRest,
   syncCategoryToFirestoreRest,
@@ -50,6 +51,8 @@ import {
   syncEntitlementToFirestoreRest,
   syncOrderToFirestoreRest,
   syncStoryToFirestoreRest,
+  type OrderLookupResult,
+  type StoryLookupResult,
 } from './server/firestoreSync.ts';
 import {
   createSignedMediaToken,
@@ -129,6 +132,11 @@ export interface GoppoAppOptions {
   skipCloudHydration?: boolean;
   messagingOverride?: MessagingAdapter;
   disableLiveFirebaseAdmin?: boolean;
+  firestoreStoryFetcherOverride?: (
+    storyId: string,
+    preferredBearer?: string,
+  ) => Promise<StoryLookupResult>;
+  firestoreOrderFetcherOverride?: (orderId: string) => Promise<OrderLookupResult>;
 }
 
 export function createGoppoApp(options: GoppoAppOptions = {}) {
@@ -138,7 +146,9 @@ export function createGoppoApp(options: GoppoAppOptions = {}) {
   const HAS_TEST_OVERRIDES = Boolean(
     options.verifyTokenImpl ||
       options.messagingOverride ||
-      options.disableLiveFirebaseAdmin,
+      options.disableLiveFirebaseAdmin ||
+      options.firestoreStoryFetcherOverride ||
+      options.firestoreOrderFetcherOverride,
   );
   if (IS_CLOUD_RUN && process.env.NODE_ENV === 'production' && !IS_TEST_HARNESS && HAS_TEST_OVERRIDES) {
     throw new Error(
@@ -903,8 +913,39 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   });
 
   const app = express();
-  app.use((_req: Request, res: Response, next) => {
+  const allowedCorsOrigins = new Set(
+    [
+      'https://goppokahini.in',
+      'https://www.goppokahini.in',
+      ...(process.env.APP_URL ? [process.env.APP_URL.trim().replace(/\/+$/, '')] : []),
+      ...(process.env.ADMIN_ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((s) => s.trim().replace(/\/+$/, ''))
+        .filter(Boolean),
+    ].filter((o) => {
+      try {
+        const parsed = new URL(o);
+        return parsed.protocol === 'https:' || (!IS_PRODUCTION && parsed.protocol === 'http:');
+      } catch {
+        return false;
+      }
+    }),
+  );
+
+  app.use((req: Request, res: Response, next) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    const origin = (req.headers.origin || '').trim().replace(/\/+$/, '');
+    if (origin && allowedCorsOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     next();
   });
   const standardJsonParser = express.json({
@@ -962,6 +1003,22 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     res.setHeader('Expires', '0');
     res.json({
       adSettings: normalizeAdSettings(state.adSettings, 'published'),
+    });
+  });
+
+  // Public lightweight Cloud Run health check (non-secret status only)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    const fbCfg = getFirebaseRuntimeConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      service: process.env.K_SERVICE || 'goppo-kahini-api',
+      status: 'healthy',
+      environment: IS_PRODUCTION ? 'production' : 'development',
+      gatewayConfigured: isLiveGatewayConnected(),
+      firestoreConfigured: Boolean(fbCfg.projectId),
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
     });
   });
 
@@ -1266,6 +1323,112 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     return `${proto}://${host}`;
   };
 
+  const lookupAuthoritativeStory = async (
+    storyId: string,
+    preferredBearer?: string,
+  ): Promise<StoryLookupResult> => {
+    if (options.firestoreStoryFetcherOverride) {
+      return options.firestoreStoryFetcherOverride(storyId, preferredBearer);
+    }
+    if (options.skipCloudHydration) {
+      const local = state.stories.find((s) => s.id === storyId);
+      return local ? { status: 'found', story: local } : { status: 'not_found' };
+    }
+    return fetchStoryLookupFromFirestoreRest(storyId, preferredBearer);
+  };
+
+  const upsertStoryInLocalCache = (story: StoryItem): void => {
+    const idx = state.stories.findIndex((s) => s.id === story.id);
+    if (idx >= 0) {
+      state.stories[idx] = story;
+    } else {
+      state.stories.push(story);
+    }
+    state.stories = sortStoriesNewestFirst(state.stories);
+    saveState();
+  };
+
+  const lookupAuthoritativeOrder = async (
+    orderId: string,
+    ownerUser?: UserProfile,
+  ): Promise<
+    | { status: 'found'; order: OrderRecord; fromCloud: boolean }
+    | { status: 'not_found' }
+    | { status: 'unavailable' }
+  > => {
+    const local = state.orders.find((o) => o.orderId === orderId);
+    if (local) {
+      if (
+        ownerUser &&
+        local.userId !== ownerUser.id &&
+        (!ownerUser.firebaseUid || local.userId !== ownerUser.firebaseUid)
+      ) {
+        return { status: 'not_found' };
+      }
+      return { status: 'found', order: local, fromCloud: false };
+    }
+
+    const useCloudLookup =
+      Boolean(options.firestoreOrderFetcherOverride) || !options.skipCloudHydration;
+    if (!useCloudLookup) {
+      return { status: 'not_found' };
+    }
+
+    const cloudRes = options.firestoreOrderFetcherOverride
+      ? await options.firestoreOrderFetcherOverride(orderId)
+      : await fetchOrderLookupFromFirestoreRest(orderId);
+    if (cloudRes.status !== 'found') {
+      return cloudRes;
+    }
+
+    const cloudOrder = cloudRes.order;
+    if (
+      ownerUser &&
+      cloudOrder.userId !== ownerUser.id &&
+      (!ownerUser.firebaseUid || cloudOrder.userId !== ownerUser.firebaseUid)
+    ) {
+      return { status: 'not_found' };
+    }
+
+    // Upsert once without creating duplicates
+    if (!state.orders.some((o) => o.orderId === cloudOrder.orderId)) {
+      state.orders.unshift(cloudOrder);
+      saveState();
+    }
+    return { status: 'found', order: cloudOrder, fromCloud: true };
+  };
+
+  const resolveOrRecoverOrderOwner = (order: OrderRecord): UserProfile | null => {
+    const direct = state.users[order.userId];
+    if (direct) return direct;
+    const byFirebaseUid = Object.values(state.users).find(
+      (u) => u.firebaseUid === order.userId,
+    );
+    if (byFirebaseUid) return byFirebaseUid;
+    if (!options.skipCloudHydration || options.firestoreOrderFetcherOverride) {
+      // Minimal listener-only profile for multi-instance Cloud Run webhook recovery (never grants staff role)
+      const recovered: UserProfile = {
+        id: order.userId,
+        firebaseUid: order.userId,
+        name: 'Listener',
+        email: '',
+        role: 'listener',
+        preferredLanguage: order.language === 'hi' ? 'hi' : 'bn',
+        purchasedStoryIds: [],
+        storyEntitlements: {},
+        membership: {
+          planId: 'npass_monthly_9',
+          priceInr: NPASS_MONTHLY_PRICE_INR,
+          status: 'INACTIVE',
+        },
+      };
+      state.users[order.userId] = recovered;
+      saveState();
+      return recovered;
+    }
+    return null;
+  };
+
   app.post('/api/orders', async (req: Request, res: Response) => {
     const user = await resolveAuthenticatedUser(req);
     if (!user) {
@@ -1288,20 +1451,37 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     if (itemType === 'story_ticket') {
       const requestedStoryId = typeof req.body?.storyId === 'string' ? req.body.storyId.trim() : '';
-      let targetStory = state.stories.find((s) => s.id === requestedStoryId);
-      if (!targetStory && requestedStoryId && !options.skipCloudHydration) {
-        const cloudStory = await fetchStoryFromFirestoreRest(
-          requestedStoryId,
-          extractBearerToken(req),
-        );
-        if (cloudStory && cloudStory.publicationStatus === 'published') {
-          targetStory = cloudStory;
-          state.stories.push(cloudStory);
-          saveState();
-        }
+      if (!requestedStoryId) {
+        res.status(400).json({ error: 'Story ID is required.' });
+        return;
       }
-      if (!targetStory) {
+
+      // Always verify authoritative price, accessPolicy, and publicationStatus from Firestore
+      // NEVER fall back to stale cached price if Firestore is unavailable.
+      const storyLookup = await lookupAuthoritativeStory(
+        requestedStoryId,
+        extractBearerToken(req),
+      );
+      if (storyLookup.status === 'unavailable') {
+        res.status(503).json({
+          error: 'Unable to verify the latest story price from database. Please try again shortly.',
+          reason: 'PRICE_VERIFICATION_UNAVAILABLE',
+        });
+        return;
+      }
+      if (storyLookup.status === 'not_found') {
         res.status(404).json({ error: 'Requested story was not found.' });
+        return;
+      }
+      const targetStory = storyLookup.story;
+      if (!options.skipCloudHydration || options.firestoreStoryFetcherOverride) {
+        upsertStoryInLocalCache(targetStory);
+      }
+      if (targetStory.publicationStatus !== 'published') {
+        res.status(400).json({
+          error: 'This story is currently unpublished or a draft and cannot be purchased.',
+          reason: 'STORY_UNAVAILABLE',
+        });
         return;
       }
       if (targetStory.accessPolicy === 'npass_included') {
@@ -1437,9 +1617,21 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     }
 
     saveState();
-    void syncOrderToFirestoreRest(order, user);
+    void syncOrderToFirestoreRest(order, user).then((ok) => {
+      if (!ok && IS_PRODUCTION && !IS_TEST_HARNESS) {
+        console.error(
+          `[PERSISTENCE_WARNING] Verified order ${order.orderId} failed to sync to Firestore. Check Cloud Run service account IAM (roles/datastore.user).`,
+        );
+      }
+    });
     if (order.itemType === 'story_ticket' && order.storyId && user.storyEntitlements?.[order.storyId]) {
-      void syncEntitlementToFirestoreRest(user, user.storyEntitlements[order.storyId]);
+      void syncEntitlementToFirestoreRest(user, user.storyEntitlements[order.storyId]).then((ok) => {
+        if (!ok && IS_PRODUCTION && !IS_TEST_HARNESS) {
+          console.error(
+            `[PERSISTENCE_WARNING] Entitlement for order ${order.orderId} failed to sync to Firestore. Check Cloud Run service account IAM (roles/datastore.user).`,
+          );
+        }
+      });
     }
   }
 
@@ -1449,11 +1641,20 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const order = state.orders.find((o) => o.orderId === req.params.orderId && o.userId === user.id);
-    if (!order) {
+    const orderLookup = await lookupAuthoritativeOrder(req.params.orderId, user);
+    if (orderLookup.status === 'unavailable') {
+      res.status(503).json({
+        verified: false,
+        reason: 'ORDER_LOOKUP_UNAVAILABLE',
+        error: 'Unable to retrieve order status from database. Please try again shortly.',
+      });
+      return;
+    }
+    if (orderLookup.status === 'not_found') {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    const order = orderLookup.order;
 
     // Strict Idempotency: an already VERIFIED order must never grant duplicate listens
     if (order.status === 'VERIFIED') {
@@ -1706,105 +1907,170 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   });
 
-  const handlePaymentWebhook = (req: Request, res: Response) => {
-    const gatewayCfg = resolveGatewayConfig();
-    const liveConnected = Boolean(
-      gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
-    );
-    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  const handlePaymentWebhook = async (req: Request, res: Response) => {
+    try {
+      const gatewayCfg = resolveGatewayConfig();
+      const liveConnected = Boolean(
+        gatewayCfg.enabled && gatewayCfg.keyId && gatewayCfg.keySecret && gatewayCfg.provider !== 'sandbox',
+      );
+      const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
 
-    const cfSigHeader = String(req.headers['x-webhook-signature'] || '').trim();
-    const cfTimestampHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
+      const cfSigHeader = String(req.headers['x-webhook-signature'] || '').trim();
+      const cfTimestampHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
 
-    // Cashfree PG Webhook Path (x-webhook-signature + x-webhook-timestamp, Base64 HMAC-SHA256)
-    if (cfSigHeader || cfTimestampHeader || req.path === '/api/cashfree/webhook') {
-      const cfSecret = (gatewayCfg.webhookSecret || gatewayCfg.keySecret || '').trim();
-      if (!liveConnected || !cfSecret) {
-        res.status(503).json({ error: 'Cashfree webhook is not configured.' });
+      // Cashfree PG Webhook Path (x-webhook-signature + x-webhook-timestamp, Base64 HMAC-SHA256)
+      if (cfSigHeader || cfTimestampHeader || req.path === '/api/cashfree/webhook') {
+        const cfSecret = (gatewayCfg.webhookSecret || gatewayCfg.keySecret || '').trim();
+        if (!liveConnected || !cfSecret) {
+          res.status(503).json({ error: 'Cashfree webhook is not configured.' });
+          return;
+        }
+        if (
+          !rawBody ||
+          !cfSigHeader ||
+          !cfTimestampHeader ||
+          !verifyCashfreeWebhookSignature({
+            rawBody,
+            signatureHeader: cfSigHeader,
+            timestampHeader: cfTimestampHeader,
+            secret: cfSecret,
+          })
+        ) {
+          res.status(401).json({ error: 'Invalid Cashfree webhook signature.' });
+          return;
+        }
+
+        const cfOrder = req.body?.data?.order;
+        const cfPayment = req.body?.data?.payment;
+        const eventType = String(req.body?.type || '').toUpperCase();
+        const orderId = typeof cfOrder?.order_id === 'string' ? cfOrder.order_id.trim() : '';
+        const paymentStatus = String(cfPayment?.payment_status || '').toUpperCase();
+        const orderStatus = String(cfOrder?.order_status || '').toUpperCase();
+
+        if (!orderId) {
+          res.status(400).json({ error: 'Missing order_id in webhook payload.' });
+          return;
+        }
+
+        const orderLookup = await lookupAuthoritativeOrder(orderId);
+        if (orderLookup.status === 'unavailable') {
+          res.status(503).json({ error: 'Order database temporarily unavailable.', reason: 'ORDER_LOOKUP_UNAVAILABLE' });
+          return;
+        }
+        if (orderLookup.status === 'not_found') {
+          res.status(404).json({ error: 'Order not found.' });
+          return;
+        }
+        const order = orderLookup.order;
+        if (order.status === 'VERIFIED') {
+          res.json({ ok: true, alreadyVerified: true });
+          return;
+        }
+
+        const isFailureEvent =
+          paymentStatus === 'FAILED' ||
+          paymentStatus === 'CANCELLED' ||
+          paymentStatus === 'USER_DROPPED' ||
+          paymentStatus === 'VOID' ||
+          orderStatus === 'EXPIRED' ||
+          orderStatus === 'TERMINATED' ||
+          eventType.includes('FAILED') ||
+          eventType.includes('USER_DROPPED');
+
+        if (isFailureEvent) {
+          if (order.status === 'PENDING') {
+            order.status = 'FAILED';
+            order.failureReason = `CASHFREE_WEBHOOK_${paymentStatus || orderStatus || 'FAILED'}`;
+            saveState();
+            const ownerUser = resolveOrRecoverOrderOwner(order) || undefined;
+            void syncOrderToFirestoreRest(order, ownerUser);
+          }
+          res.json({ ok: true, failed: true, orderId: order.orderId, status: paymentStatus || orderStatus });
+          return;
+        }
+
+        if (paymentStatus !== 'SUCCESS' && orderStatus !== 'PAID') {
+          res.json({ ok: true, ignored: true, status: paymentStatus || orderStatus || eventType });
+          return;
+        }
+
+        const currency = String(
+          cfPayment?.payment_currency || cfOrder?.order_currency || '',
+        )
+          .trim()
+          .toUpperCase();
+        const amountInr = Number(cfPayment?.payment_amount ?? cfOrder?.order_amount);
+        if (currency !== 'INR' || Number.isNaN(amountInr) || Math.abs(amountInr - order.amountInr) > 0.01) {
+          res.status(400).json({ error: 'Amount or currency mismatch.' });
+          return;
+        }
+
+        const cfPayId = cfPayment?.cf_payment_id ? `cf_pay_${String(cfPayment.cf_payment_id)}` : '';
+        if (cfPayId && state.usedGatewayPaymentIds?.includes(cfPayId)) {
+          res.status(409).json({ error: 'Duplicate gateway payment ID.' });
+          return;
+        }
+
+        const ownerUser = resolveOrRecoverOrderOwner(order);
+        if (!ownerUser) {
+          res.status(404).json({ error: 'Order owner not found.' });
+          return;
+        }
+
+        grantVerifiedOrderEntitlement(order, ownerUser, {
+          isSandbox: false,
+          gatewayPaymentId: cfPayId || undefined,
+        });
+        res.json({ ok: true, verified: true, orderId: order.orderId });
         return;
       }
-      if (
-        !rawBody ||
-        !cfSigHeader ||
-        !cfTimestampHeader ||
-        !verifyCashfreeWebhookSignature({
-          rawBody,
-          signatureHeader: cfSigHeader,
-          timestampHeader: cfTimestampHeader,
-          secret: cfSecret,
-        })
-      ) {
-        res.status(401).json({ error: 'Invalid Cashfree webhook signature.' });
+
+      // Standard / Razorpay Hex HMAC Webhook Path
+      const webhookSecret = (gatewayCfg.webhookSecret || '').trim();
+      if (!liveConnected || !webhookSecret) {
+        res.status(503).json({ error: 'Payment gateway webhook is not configured.' });
         return;
       }
 
-      const cfOrder = req.body?.data?.order;
-      const cfPayment = req.body?.data?.payment;
-      const eventType = String(req.body?.type || '').toUpperCase();
-      const orderId = typeof cfOrder?.order_id === 'string' ? cfOrder.order_id.trim() : '';
-      const paymentStatus = String(cfPayment?.payment_status || '').toUpperCase();
-      const orderStatus = String(cfOrder?.order_status || '').toUpperCase();
-
-      if (!orderId) {
-        res.status(400).json({ error: 'Missing order_id in webhook payload.' });
+      const sigHeader = String(
+        req.headers['x-razorpay-signature'] || req.headers['x-gateway-signature'] || '',
+      );
+      if (!rawBody || !verifyWebhookHmacSignature(rawBody, sigHeader, webhookSecret)) {
+        res.status(401).json({ error: 'Invalid webhook signature.' });
         return;
       }
 
-      const order = state.orders.find((o) => o.orderId === orderId);
-      if (!order) {
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+      const gatewayPaymentId =
+        typeof req.body?.gatewayPaymentId === 'string' ? req.body.gatewayPaymentId.trim() : '';
+      const currency =
+        typeof req.body?.currency === 'string' ? req.body.currency.trim().toUpperCase() : '';
+      const amountInr = Number(req.body?.amountInr);
+
+      const orderLookup = await lookupAuthoritativeOrder(orderId);
+      if (orderLookup.status === 'unavailable') {
+        res.status(503).json({ error: 'Order database temporarily unavailable.', reason: 'ORDER_LOOKUP_UNAVAILABLE' });
+        return;
+      }
+      if (orderLookup.status === 'not_found') {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
+      const order = orderLookup.order;
       if (order.status === 'VERIFIED') {
         res.json({ ok: true, alreadyVerified: true });
         return;
       }
-
-      const isFailureEvent =
-        paymentStatus === 'FAILED' ||
-        paymentStatus === 'CANCELLED' ||
-        paymentStatus === 'USER_DROPPED' ||
-        paymentStatus === 'VOID' ||
-        orderStatus === 'EXPIRED' ||
-        orderStatus === 'TERMINATED' ||
-        eventType.includes('FAILED') ||
-        eventType.includes('USER_DROPPED');
-
-      if (isFailureEvent) {
-        if (order.status === 'PENDING') {
-          order.status = 'FAILED';
-          order.failureReason = `CASHFREE_WEBHOOK_${paymentStatus || orderStatus || 'FAILED'}`;
-          saveState();
-          const ownerUser = state.users[order.userId];
-          void syncOrderToFirestoreRest(order, ownerUser);
-        }
-        res.json({ ok: true, failed: true, orderId: order.orderId, status: paymentStatus || orderStatus });
-        return;
-      }
-
-      if (paymentStatus !== 'SUCCESS' && orderStatus !== 'PAID') {
-        res.json({ ok: true, ignored: true, status: paymentStatus || orderStatus || eventType });
-        return;
-      }
-
-      const currency = String(
-        cfPayment?.payment_currency || cfOrder?.order_currency || '',
-      )
-        .trim()
-        .toUpperCase();
-      const amountInr = Number(cfPayment?.payment_amount ?? cfOrder?.order_amount);
       if (currency !== 'INR' || Number.isNaN(amountInr) || Math.abs(amountInr - order.amountInr) > 0.01) {
         res.status(400).json({ error: 'Amount or currency mismatch.' });
         return;
       }
-
-      const cfPayId = cfPayment?.cf_payment_id ? `cf_pay_${String(cfPayment.cf_payment_id)}` : '';
-      if (cfPayId && state.usedGatewayPaymentIds?.includes(cfPayId)) {
+      if (gatewayPaymentId && state.usedGatewayPaymentIds?.includes(gatewayPaymentId)) {
         res.status(409).json({ error: 'Duplicate gateway payment ID.' });
         return;
       }
 
-      const ownerUser = state.users[order.userId];
+      const ownerUser = resolveOrRecoverOrderOwner(order);
       if (!ownerUser) {
         res.status(404).json({ error: 'Order owner not found.' });
         return;
@@ -1812,63 +2078,12 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
       grantVerifiedOrderEntitlement(order, ownerUser, {
         isSandbox: false,
-        gatewayPaymentId: cfPayId || undefined,
+        gatewayPaymentId: gatewayPaymentId || undefined,
       });
       res.json({ ok: true, verified: true, orderId: order.orderId });
-      return;
+    } catch {
+      res.status(500).json({ error: 'Webhook processing error.' });
     }
-
-    // Standard / Razorpay Hex HMAC Webhook Path
-    const webhookSecret = (gatewayCfg.webhookSecret || '').trim();
-    if (!liveConnected || !webhookSecret) {
-      res.status(503).json({ error: 'Payment gateway webhook is not configured.' });
-      return;
-    }
-
-    const sigHeader = String(
-      req.headers['x-razorpay-signature'] || req.headers['x-gateway-signature'] || '',
-    );
-    if (!rawBody || !verifyWebhookHmacSignature(rawBody, sigHeader, webhookSecret)) {
-      res.status(401).json({ error: 'Invalid webhook signature.' });
-      return;
-    }
-
-    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
-    const gatewayPaymentId =
-      typeof req.body?.gatewayPaymentId === 'string' ? req.body.gatewayPaymentId.trim() : '';
-    const currency =
-      typeof req.body?.currency === 'string' ? req.body.currency.trim().toUpperCase() : '';
-    const amountInr = Number(req.body?.amountInr);
-
-    const order = state.orders.find((o) => o.orderId === orderId);
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
-    }
-    if (order.status === 'VERIFIED') {
-      res.json({ ok: true, alreadyVerified: true });
-      return;
-    }
-    if (currency !== 'INR' || Number.isNaN(amountInr) || Math.abs(amountInr - order.amountInr) > 0.01) {
-      res.status(400).json({ error: 'Amount or currency mismatch.' });
-      return;
-    }
-    if (gatewayPaymentId && state.usedGatewayPaymentIds?.includes(gatewayPaymentId)) {
-      res.status(409).json({ error: 'Duplicate gateway payment ID.' });
-      return;
-    }
-
-    const ownerUser = state.users[order.userId];
-    if (!ownerUser) {
-      res.status(404).json({ error: 'Order owner not found.' });
-      return;
-    }
-
-    grantVerifiedOrderEntitlement(order, ownerUser, {
-      isSandbox: false,
-      gatewayPaymentId: gatewayPaymentId || undefined,
-    });
-    res.json({ ok: true, verified: true, orderId: order.orderId });
   };
 
   app.post('/api/cashfree/webhook', handlePaymentWebhook);
@@ -2082,21 +2297,26 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    let story = state.stories.find((s) => s.id === storyId);
-    if (!story && storyId && !options.skipCloudHydration) {
-      const cloudStory = await fetchStoryFromFirestoreRest(
-        storyId,
-        extractBearerToken(req),
-      );
-      if (cloudStory && cloudStory.publicationStatus === 'published') {
-        story = cloudStory;
-        state.stories.push(cloudStory);
-        saveState();
-      }
+    // Always refresh authoritative episode data & isFree flag from Firestore before media playback authorization.
+    // Fail closed if Firestore is unavailable so stale cached isFree flags can never grant unauthorized access.
+    const storyLookup = await lookupAuthoritativeStory(
+      storyId,
+      extractBearerToken(req),
+    );
+    if (storyLookup.status === 'unavailable') {
+      res.status(503).json({
+        error: 'Unable to verify latest episode authorization status.',
+        reason: 'AUTHZ_REFRESH_UNAVAILABLE',
+      });
+      return;
     }
-    if (!story) {
+    if (storyLookup.status === 'not_found') {
       res.status(404).json({ error: 'Story not found.' });
       return;
+    }
+    const story = storyLookup.story;
+    if (!options.skipCloudHydration || options.firestoreStoryFetcherOverride) {
+      upsertStoryInLocalCache(story);
     }
 
     const isAuthorizedStaff =

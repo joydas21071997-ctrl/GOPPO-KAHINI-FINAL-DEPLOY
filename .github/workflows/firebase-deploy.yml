@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       deploy_hosting:
-        description: 'Deploy built web app to Firebase Hosting'
+        description: 'Deploy built frontend to Firebase Hosting'
         type: boolean
         default: true
+      deploy_backend:
+        description: 'Build Docker image and deploy Express backend to Cloud Run'
+        type: boolean
+        default: false
       deploy_rules:
         description: 'Deploy Firestore & Storage Security Rules (requires environment approval)'
         type: boolean
@@ -23,6 +27,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  detect_changes:
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Detect Frontend / Backend / Shared Changes
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "frontend=${{ inputs.deploy_hosting }}" >> "$GITHUB_OUTPUT"
+            echo "backend=${{ inputs.deploy_backend }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Initial commit or shallow fallback deploys frontend safely; backend only when Cloud Run is explicitly configured
+          if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only HEAD~1 HEAD)"
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          SHARED_RE='^(package\.json|bun\.lock|tsconfig\.json|firebase-applet-config\.json|\.github/workflows/firebase-deploy\.yml)$'
+          FRONTEND_RE='^(src/|public/|index\.html|vite\.config\.ts|firebase\.json|firebase\.hosting\.cloudrun\.template\.json|scripts/prerender-stories\.ts)'
+          BACKEND_RE='^(server\.ts|server/|Dockerfile|\.dockerignore|firebase\.json|firebase\.hosting\.cloudrun\.template\.json|src/types/|src/utils/)'
+
+          if echo "$CHANGED" | grep -Eq "$SHARED_RE|$FRONTEND_RE"; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -Eq "$SHARED_RE|$BACKEND_RE"; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "backend=false" >> "$GITHUB_OUTPUT"
+          fi
+
   validate_and_test:
     runs-on: ubuntu-latest
     permissions:
@@ -63,9 +113,281 @@ jobs:
           path: dist
           retention-days: 3
 
+  deploy_backend:
+    needs: [detect_changes, validate_and_test]
+    # Production backend deployment stays DISABLED until vars.ENABLE_CLOUD_RUN_DEPLOY == 'true'
+    # after all GCP, IAM, Secret Manager, and GitHub WIF prerequisites are verified.
+    if: |
+      vars.ENABLE_CLOUD_RUN_DEPLOY == 'true' && (
+        (github.event_name == 'push' && needs.detect_changes.outputs.backend == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_backend == true)
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production-cloud-run
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || secrets.GCP_PROJECT_ID || 'goppo-kahini' }}
+      GCP_REGION: ${{ vars.GCP_REGION || secrets.GCP_REGION || 'asia-southeast1' }}
+      GCP_SERVICE_NAME: ${{ vars.GCP_SERVICE_NAME || secrets.GCP_SERVICE_NAME || 'goppo-kahini-app' }}
+      ARTIFACT_REPO: ${{ vars.GCP_ARTIFACT_REPO || 'goppo-kahini' }}
+      CLOUD_RUN_RUNTIME_SA: ${{ vars.GCP_CLOUD_RUN_RUNTIME_SA || secrets.GCP_CLOUD_RUN_RUNTIME_SA }}
+      ADMIN_ALLOWED_ORIGINS: ${{ vars.ADMIN_ALLOWED_ORIGINS || '' }}
+      ALLOW_INITIAL_CLOUD_RUN_CREATE: ${{ vars.ALLOW_INITIAL_CLOUD_RUN_CREATE || 'false' }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Required Deployment Configuration (No Secret Values Printed)
+        env:
+          HAS_WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          HAS_DEPLOYER_SA: ${{ secrets.GCP_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_WIF_PROVIDER" != "true" ]; then
+            echo "Missing secret: GCP_WORKLOAD_IDENTITY_PROVIDER" >&2
+            exit 1
+          fi
+          if [ "$HAS_DEPLOYER_SA" != "true" ]; then
+            echo "Missing secret: GCP_SERVICE_ACCOUNT" >&2
+            exit 1
+          fi
+          if [ -z "$CLOUD_RUN_RUNTIME_SA" ]; then
+            echo "Missing variable/secret: GCP_CLOUD_RUN_RUNTIME_SA (must have roles/datastore.user and roles/secretmanager.secretAccessor)" >&2
+            exit 1
+          fi
+          if [ "$GCP_REGION" != "asia-southeast1" ]; then
+            echo "Expected Cloud Run region asia-southeast1 (co-located with Firestore), got: ${GCP_REGION}" >&2
+            exit 1
+          fi
+          echo "Target project: ${GCP_PROJECT_ID}"
+          echo "Target region: ${GCP_REGION}"
+          echo "Target Cloud Run service: ${GCP_SERVICE_NAME}"
+          echo "Target Artifact Registry repo: ${ARTIFACT_REPO}"
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Setup gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Inspect Existing Cloud Run Service (Prevent Duplicate Service)
+        run: |
+          set -euo pipefail
+          if gcloud run services describe "$GCP_SERVICE_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --format="value(status.url,spec.template.spec.serviceAccountName)" > /tmp/existing_svc.txt 2>/dev/null; then
+            echo "Existing Cloud Run service found — safe in-place update mode."
+            EXISTING_URL="$(awk '{print $1}' /tmp/existing_svc.txt)"
+            EXISTING_SA="$(awk '{print $2}' /tmp/existing_svc.txt)"
+            rm -f /tmp/existing_svc.txt
+            echo "Existing URL: ${EXISTING_URL:-none}"
+            echo "Existing runtime SA: ${EXISTING_SA:-default}"
+            echo "SERVICE_EXISTS=true" >> "$GITHUB_ENV"
+          else
+            rm -f /tmp/existing_svc.txt
+            if [ "$ALLOW_INITIAL_CLOUD_RUN_CREATE" != "true" ]; then
+              echo "Cloud Run service '${GCP_SERVICE_NAME}' was not found in ${GCP_REGION}." >&2
+              echo "Refusing to create a duplicate service automatically. Verify the existing service name or set vars.ALLOW_INITIAL_CLOUD_RUN_CREATE='true' after approval." >&2
+              exit 1
+            fi
+            echo "Service does not exist; ALLOW_INITIAL_CLOUD_RUN_CREATE=true allows initial creation."
+            echo "SERVICE_EXISTS=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify Artifact Registry Repository Exists
+        run: |
+          set -euo pipefail
+          gcloud artifacts repositories describe "$ARTIFACT_REPO" \
+            --project="$GCP_PROJECT_ID" \
+            --location="$GCP_REGION" \
+            --format="value(name,format)"
+
+      - name: Verify Required Secret Manager Secrets Exist (Metadata Only)
+        run: |
+          set -euo pipefail
+          BINDINGS=()
+          for SECRET_NAME in CASHFREE_APP_ID CASHFREE_SECRET_KEY MEDIA_SIGNING_SECRET; do
+            if gcloud secrets describe "$SECRET_NAME" --project="$GCP_PROJECT_ID" --format="value(name)" >/dev/null 2>&1; then
+              echo "Secret ${SECRET_NAME}: EXISTS"
+              BINDINGS+=("${SECRET_NAME}=${SECRET_NAME}:latest")
+            else
+              echo "Secret ${SECRET_NAME}: MISSING" >&2
+              exit 1
+            fi
+          done
+          if gcloud secrets describe "CASHFREE_WEBHOOK_SECRET" --project="$GCP_PROJECT_ID" --format="value(name)" >/dev/null 2>&1; then
+            echo "Secret CASHFREE_WEBHOOK_SECRET: EXISTS"
+            BINDINGS+=("CASHFREE_WEBHOOK_SECRET=CASHFREE_WEBHOOK_SECRET:latest")
+          else
+            echo "Secret CASHFREE_WEBHOOK_SECRET: NOT FOUND (backend will fall back to CASHFREE_SECRET_KEY)"
+          fi
+          SECRET_BINDINGS="$(IFS=','; echo "${BINDINGS[*]}")"
+          echo "SECRET_BINDINGS=${SECRET_BINDINGS}" >> "$GITHUB_ENV"
+
+      - name: Check Runtime Service Account IAM Roles (Read-Only When Permitted)
+        run: |
+          set -euo pipefail
+          if POLICY="$(gcloud projects get-iam-policy "$GCP_PROJECT_ID" --flatten='bindings[].members' --filter="bindings.members:serviceAccount:${CLOUD_RUN_RUNTIME_SA}" --format='value(bindings.role)' 2>/dev/null)"; then
+            for ROLE in roles/datastore.user roles/secretmanager.secretAccessor; do
+              if echo "$POLICY" | grep -qx "$ROLE"; then
+                echo "IAM check ${ROLE}: PRESENT"
+              else
+                echo "IAM check ${ROLE}: MISSING on ${CLOUD_RUN_RUNTIME_SA}" >&2
+                exit 1
+              fi
+            done
+          else
+            echo "Note: Deployer account cannot read project IAM policy. Confirm manually that ${CLOUD_RUN_RUNTIME_SA} has roles/datastore.user and roles/secretmanager.secretAccessor."
+          fi
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and Push Container Image
+        run: |
+          set -euo pipefail
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REPO}/${GCP_SERVICE_NAME}:${GITHUB_SHA}"
+          docker build -f Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE_URI=${IMAGE}" >> "$GITHUB_ENV"
+
+      - name: Deploy to Google Cloud Run (Asia-Southeast1, Secret Manager, In-Place Update)
+        id: deploy
+        run: |
+          set -euo pipefail
+          ENV_VARS="NODE_ENV=production"
+          ENV_VARS="${ENV_VARS}@APP_URL=https://goppokahini.in"
+          ENV_VARS="${ENV_VARS}@CASHFREE_ENV=PRODUCTION"
+          ENV_VARS="${ENV_VARS}@CASHFREE_API_URL=https://api.cashfree.com/pg"
+          ENV_VARS="${ENV_VARS}@ALLOW_SANDBOX_PAYMENT=false"
+          ENV_VARS="${ENV_VARS}@OWNER_ADMIN_EMAILS=joydas.21071997@gmail.com"
+          ENV_VARS="${ENV_VARS}@FIREBASE_PROJECT_ID=goppo-kahini"
+          ENV_VARS="${ENV_VARS}@FIREBASE_DATABASE_ID=ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb"
+          ENV_VARS="${ENV_VARS}@FIREBASE_STORAGE_BUCKET=goppo-kahini.firebasestorage.app"
+          if [ -n "$ADMIN_ALLOWED_ORIGINS" ]; then
+            ENV_VARS="${ENV_VARS}@ADMIN_ALLOWED_ORIGINS=${ADMIN_ALLOWED_ORIGINS}"
+          fi
+
+          gcloud run deploy "$GCP_SERVICE_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --image="$IMAGE_URI" \
+            --service-account="$CLOUD_RUN_RUNTIME_SA" \
+            --port=8080 \
+            --allow-unauthenticated \
+            --update-env-vars="^@^${ENV_VARS}" \
+            --update-secrets="$SECRET_BINDINGS" \
+            --quiet
+
+          SERVICE_URL="$(gcloud run services describe "$GCP_SERVICE_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --format='value(status.url)')"
+          if [ -z "$SERVICE_URL" ]; then
+            echo "Failed to resolve deployed Cloud Run service URL." >&2
+            exit 1
+          fi
+          echo "url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
+          echo "Deployed Cloud Run URL: ${SERVICE_URL}"
+
+      - name: Post-Deploy Cloud Run JSON Health & Payment Status Check
+        env:
+          SERVICE_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const base = (process.env.SERVICE_URL || '').replace(/\/+$/, '');
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          async function fetchJsonStrict(pathname) {
+            let lastErr;
+            for (let attempt = 1; attempt <= 6; attempt++) {
+              try {
+                const res = await fetch(`${base}${pathname}`, {
+                  headers: { Accept: 'application/json' },
+                  redirect: 'manual',
+                });
+                const ct = (res.headers.get('content-type') || '').toLowerCase();
+                const text = await res.text();
+                const lower = text.trimStart().toLowerCase();
+                if (res.status !== 200) {
+                  throw new Error(`${pathname} returned HTTP ${res.status}`);
+                }
+                if (!ct.includes('application/json')) {
+                  throw new Error(`${pathname} returned non-JSON content-type: ${ct}`);
+                }
+                if (lower.startsWith('<!doctype') || lower.startsWith('<html')) {
+                  throw new Error(`${pathname} returned HTML instead of JSON`);
+                }
+                return JSON.parse(text);
+              } catch (err) {
+                lastErr = err;
+                if (attempt < 6) {
+                  console.log(`Attempt ${attempt} for ${pathname} failed (${err.message}); retrying in 5s...`);
+                  await sleep(5000);
+                }
+              }
+            }
+            throw lastErr;
+          }
+
+          (async () => {
+            const health = await fetchJsonStrict('/api/health');
+            if (health.ok !== true || health.status !== 'healthy') {
+              throw new Error(`/api/health invalid payload: ok=${health.ok} status=${health.status}`);
+            }
+            console.log('Health OK:', JSON.stringify({
+              ok: health.ok,
+              service: health.service,
+              status: health.status,
+              environment: health.environment,
+              gatewayConfigured: health.gatewayConfigured,
+              firestoreConfigured: health.firestoreConfigured,
+            }));
+
+            const pay = await fetchJsonStrict('/api/payments/status');
+            if (
+              pay.provider !== 'cashfree' ||
+              pay.liveGatewayConnected !== true ||
+              pay.sandboxModeEnabled !== false ||
+              pay.cashfreeMode !== 'production'
+            ) {
+              throw new Error(
+                `/api/payments/status failed production checks: provider=${pay.provider} liveGatewayConnected=${pay.liveGatewayConnected} sandboxModeEnabled=${pay.sandboxModeEnabled} cashfreeMode=${pay.cashfreeMode}`,
+              );
+            }
+            console.log('Payments Status OK:', JSON.stringify({
+              liveGatewayConnected: pay.liveGatewayConnected,
+              provider: pay.provider,
+              enabled: pay.enabled,
+              cashfreeMode: pay.cashfreeMode,
+              hasAppId: pay.hasAppId,
+              hasSecretKey: pay.hasSecretKey,
+              hasWebhookSecret: pay.hasWebhookSecret,
+              sandboxModeEnabled: pay.sandboxModeEnabled,
+              webhookPath: pay.webhookPath,
+            }));
+          })().catch((err) => {
+            console.error('Post-deploy verification failed:', err.message);
+            process.exit(1);
+          });
+          EOF
+
   deploy_hosting:
-    needs: validate_and_test
-    if: github.event_name == 'push' || inputs.deploy_hosting == true
+    needs: [detect_changes, validate_and_test, deploy_backend]
+    if: |
+      always() &&
+      needs.validate_and_test.result == 'success' &&
+      (needs.deploy_backend.result == 'success' || needs.deploy_backend.result == 'skipped') &&
+      ((github.event_name == 'push' && needs.detect_changes.outputs.frontend == 'true') || (github.event_name == 'workflow_dispatch' && inputs.deploy_hosting == true))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -120,4 +442,3 @@ jobs:
           printf '%s' "$GOOGLE_SA_JSON" > "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
           npx -y firebase-tools@13 deploy --only firestore:rules,storage --project goppo-kahini --non-interactive
-

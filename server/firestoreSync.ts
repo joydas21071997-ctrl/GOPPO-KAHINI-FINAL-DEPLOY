@@ -175,8 +175,18 @@ async function patchDoc(
       body: JSON.stringify(toFirestoreDocument(payload)),
       signal: controller.signal,
     });
-    return res.ok;
-  } catch {
+    if (!res.ok) {
+      if (process.env.NODE_ENV !== 'test' && process.env.GOPPO_NO_AUTOSTART !== 'true') {
+        console.warn(`[FirestoreSync] PATCH ${docPath} failed with HTTP ${res.status}`);
+      }
+      return false;
+    }
+    return true;
+  } catch (err) {
+    if (process.env.NODE_ENV !== 'test' && process.env.GOPPO_NO_AUTOSTART !== 'true') {
+      const msg = err instanceof Error ? err.message : 'network error';
+      console.warn(`[FirestoreSync] PATCH ${docPath} error: ${msg}`);
+    }
     return false;
   } finally {
     clearTimeout(timer);
@@ -356,39 +366,58 @@ export async function deleteEditorFromFirestoreRest(
 export async function syncOrderToFirestoreRest(
   order: OrderRecord,
   user?: UserProfile,
-): Promise<void> {
+): Promise<boolean> {
   const safeOrderId = order.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
   const firestoreUserId = user?.firebaseUid || order.userId;
-  await patchDoc(`orders/${encodeURIComponent(safeOrderId)}`, {
+  return patchDoc(`orders/${encodeURIComponent(safeOrderId)}`, {
     ...order,
     userId: firestoreUserId,
     orderId: safeOrderId,
   });
 }
 
-export async function fetchStoryFromFirestoreRest(
+export type StoryLookupResult =
+  | { status: 'found'; story: StoryItem }
+  | { status: 'not_found' }
+  | { status: 'unavailable' };
+
+export type OrderLookupResult =
+  | { status: 'found'; order: OrderRecord }
+  | { status: 'not_found' }
+  | { status: 'unavailable' };
+
+export async function fetchStoryLookupFromFirestoreRest(
   storyId: string,
   preferredBearer?: string,
-): Promise<StoryItem | null> {
+): Promise<StoryLookupResult> {
   const cleanId = (storyId || '').trim();
-  if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) return null;
+  if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) {
+    return { status: 'not_found' };
+  }
   const baseUrl = getDocBaseUrl();
-  if (!baseUrl) return null;
+  if (!baseUrl) {
+    return { status: 'unavailable' };
+  }
 
   const url = `${baseUrl}/stories/${encodeURIComponent(cleanId)}`;
-  const decodeStoryDoc = async (res: Response): Promise<StoryItem | null> => {
-    if (!res.ok) return null;
-    const data = (await res.json()) as { fields?: Record<string, FirestoreValue> };
-    if (!data.fields) return null;
+  const decodeStoryDoc = async (res: Response): Promise<StoryLookupResult> => {
+    if (res.status === 404) return { status: 'not_found' };
+    if (!res.ok) return { status: 'unavailable' };
+    const data = (await res.json().catch(() => null)) as {
+      fields?: Record<string, FirestoreValue>;
+    } | null;
+    if (!data?.fields) return { status: 'unavailable' };
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(data.fields)) {
       out[k] = decodeValue(v);
     }
-    if (!out.id || !out.title || typeof out.ticketPriceInr !== 'number') return null;
-    return out as unknown as StoryItem;
+    if (!out.id || !out.title || typeof out.ticketPriceInr !== 'number') {
+      return { status: 'unavailable' };
+    }
+    return { status: 'found', story: out as unknown as StoryItem };
   };
 
-  const tryFetch = async (bearer?: string | null): Promise<StoryItem | null> => {
+  const tryFetch = async (bearer?: string | null): Promise<StoryLookupResult> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     try {
@@ -398,7 +427,7 @@ export async function fetchStoryFromFirestoreRest(
       });
       return await decodeStoryDoc(res);
     } catch {
-      return null;
+      return { status: 'unavailable' };
     } finally {
       clearTimeout(timer);
     }
@@ -407,29 +436,87 @@ export async function fetchStoryFromFirestoreRest(
   // 1) Try caller's Firebase ID token if provided (works for both published & staff-visible drafts)
   if (preferredBearer && preferredBearer.split('.').length === 3) {
     const withUser = await tryFetch(preferredBearer);
-    if (withUser) return withUser;
+    if (withUser.status === 'found' || withUser.status === 'not_found') {
+      return withUser;
+    }
   }
 
   // 2) Try public unauthenticated GET (allowed by firestore.rules for publicationStatus == 'published')
   const publicStory = await tryFetch(null);
-  if (publicStory) return publicStory;
+  if (publicStory.status === 'found' || publicStory.status === 'not_found') {
+    return publicStory;
+  }
 
   // 3) Fallback to GCE metadata token for IAM-enabled Cloud Run environments
   const metaToken = await getCloudMetadataAccessToken();
   if (metaToken) {
     return tryFetch(metaToken);
   }
-  return null;
+  return { status: 'unavailable' };
+}
+
+export async function fetchStoryFromFirestoreRest(
+  storyId: string,
+  preferredBearer?: string,
+): Promise<StoryItem | null> {
+  const result = await fetchStoryLookupFromFirestoreRest(storyId, preferredBearer);
+  return result.status === 'found' ? result.story : null;
+}
+
+export async function fetchOrderLookupFromFirestoreRest(
+  orderId: string,
+): Promise<OrderLookupResult> {
+  const cleanId = (orderId || '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) {
+    return { status: 'not_found' };
+  }
+  const baseUrl = getDocBaseUrl();
+  const token = await getCloudMetadataAccessToken();
+  if (!baseUrl || !token) {
+    return { status: 'unavailable' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}/orders/${encodeURIComponent(cleanId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (res.status === 404) return { status: 'not_found' };
+    if (!res.ok) return { status: 'unavailable' };
+    const data = (await res.json().catch(() => null)) as {
+      fields?: Record<string, FirestoreValue>;
+    } | null;
+    if (!data?.fields) return { status: 'unavailable' };
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data.fields)) {
+      out[k] = decodeValue(v);
+    }
+    if (
+      typeof out.orderId !== 'string' ||
+      typeof out.userId !== 'string' ||
+      typeof out.amountInr !== 'number' ||
+      typeof out.status !== 'string'
+    ) {
+      return { status: 'unavailable' };
+    }
+    return { status: 'found', order: out as unknown as OrderRecord };
+  } catch {
+    return { status: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function syncEntitlementToFirestoreRest(
   user: UserProfile,
   ent: StoryTicketEntitlement,
-): Promise<void> {
+): Promise<boolean> {
   const uid = user.firebaseUid || user.id;
-  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return;
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return false;
   const safeStoryId = ent.storyId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  await patchDoc(
+  return patchDoc(
     `users/${encodeURIComponent(uid)}/entitlements/${encodeURIComponent(safeStoryId)}`,
     {
       storyId: safeStoryId,

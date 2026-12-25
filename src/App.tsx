@@ -616,6 +616,156 @@ export default function App() {
     };
   }, []);
 
+  // Real-time Firestore Synchronization for Published Stories & Categories
+  // Preserves paid episode URL protection and existing backend-signed media URLs.
+  useEffect(() => {
+    if (!catalogHydrated || !isFirebaseConfigured || !db) return;
+
+    const purchasedKeySet = new Set(user?.purchasedStoryIds || []);
+    const isStaffViewer = user?.role === 'admin' || user?.role === 'editor';
+
+    const sortNewestFirst = (list: StoryItem[]): StoryItem[] =>
+      [...list].sort((a, b) => {
+        const timeA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+        const timeB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+        return timeB - timeA;
+      });
+
+    const stripSignedQuery = (url?: string): string => {
+      if (!url) return '';
+      const idx = url.indexOf('?mt=');
+      return idx >= 0 ? url.slice(0, idx) : url;
+    };
+
+    const publishedStoriesQuery = query(
+      collection(db, 'stories'),
+      where('publicationStatus', '==', 'published'),
+    );
+
+    const unsubStories = onSnapshot(
+      publishedStoriesQuery,
+      (snap) => {
+        setStories((prevStories) => {
+          const prevById = new Map(prevStories.map((s) => [s.id, s]));
+          const livePublished: StoryItem[] = [];
+
+          snap.forEach((docSnap) => {
+            const raw = docSnap.data() as StoryItem;
+            if (!raw || !raw.id || !raw.title) return;
+
+            const prevStory = prevById.get(raw.id);
+            const entitled =
+              isStaffViewer ||
+              isFreeStory(raw) ||
+              purchasedKeySet.has(raw.id) ||
+              hasVerifiedStoryAccess(user, raw);
+
+            const safeEpisodes = (raw.episodes || []).map((ep) => {
+              const epIsFree = isFreeStory(raw) || Boolean(ep.isFree);
+              if (!epIsFree && !entitled) {
+                const { audioUrl: _a, videoUrl: _v, ...redacted } = ep;
+                return redacted;
+              }
+              const prevEp = prevStory?.episodes?.find((pe) => pe.id === ep.id);
+              const audioUrl =
+                ep.audioUrl &&
+                prevEp?.audioUrl?.includes('?mt=') &&
+                stripSignedQuery(prevEp.audioUrl) === stripSignedQuery(ep.audioUrl)
+                  ? prevEp.audioUrl
+                  : ep.audioUrl;
+              const videoUrl =
+                ep.videoUrl &&
+                prevEp?.videoUrl?.includes('?mt=') &&
+                stripSignedQuery(prevEp.videoUrl) === stripSignedQuery(ep.videoUrl)
+                  ? prevEp.videoUrl
+                  : ep.videoUrl;
+              return { ...ep, audioUrl, videoUrl };
+            });
+
+            livePublished.push({
+              ...raw,
+              id: raw.id || docSnap.id,
+              episodes: safeEpisodes,
+            });
+          });
+
+          // If Firestore returned empty and we have no local categories doc, keep existing catalog untouched
+          if (livePublished.length === 0 && prevStories.length > 0 && snap.metadata.fromCache) {
+            return prevStories;
+          }
+
+          // Preserve staff-visible draft stories when an Admin/Editor is signed in
+          const nextList = isStaffViewer
+            ? [
+                ...livePublished,
+                ...prevStories.filter(
+                  (s) => s.publicationStatus !== 'published' && !livePublished.some((lp) => lp.id === s.id),
+                ),
+              ]
+            : livePublished;
+
+          const sorted = sortNewestFirst(nextList);
+
+          // Keep category published counters aligned with live stories
+          setCategories((prevCats) =>
+            prevCats.map((cat) => ({
+              ...cat,
+              publishedCountBn: sorted.filter(
+                (s) => s.category === cat.id && s.language === 'bn' && s.publicationStatus === 'published',
+              ).length,
+              publishedCountHi: sorted.filter(
+                (s) => s.category === cat.id && s.language === 'hi' && s.publicationStatus === 'published',
+              ).length,
+            })),
+          );
+
+          return sorted;
+        });
+      },
+      () => {
+        // Non-fatal fallback: keep last loaded catalog if offline or temporarily restricted
+      },
+    );
+
+    const unsubCategories = onSnapshot(
+      collection(db, 'categories'),
+      (snap) => {
+        if (snap.empty) return;
+        const toggles = new Map<string, boolean>();
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() as { id?: string; enabledByAdmin?: boolean };
+          const id = d.id || docSnap.id;
+          if (typeof d.enabledByAdmin === 'boolean') {
+            toggles.set(id, d.enabledByAdmin);
+          }
+        });
+        if (toggles.size === 0) return;
+        setCategories((prevCats) =>
+          prevCats.map((cat) =>
+            toggles.has(cat.id)
+              ? { ...cat, enabledByAdmin: Boolean(toggles.get(cat.id)) }
+              : cat,
+          ),
+        );
+      },
+      () => {
+        // Non-fatal fallback if offline
+      },
+    );
+
+    return () => {
+      unsubStories();
+      unsubCategories();
+    };
+  }, [
+    catalogHydrated,
+    user?.id,
+    user?.role,
+    user?.membership?.status,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    (user?.purchasedStoryIds || []).join(','),
+  ]);
+
   // Dynamic Social Bar & Popunder Script Injection (respects Master, Page, Device, and Ad-Free status)
   useEffect(() => {
     const activeStoryId =
