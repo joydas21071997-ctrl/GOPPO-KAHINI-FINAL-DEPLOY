@@ -965,6 +965,23 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   });
 
+  // Safe read-only Payment Gateway status endpoint (non-secret booleans/metadata only)
+  app.get('/api/payments/status', (_req: Request, res: Response) => {
+    const cfg = resolveGatewayConfig();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({
+      liveGatewayConnected: Boolean(cfg.enabled && cfg.keyId && cfg.keySecret && cfg.provider !== 'sandbox'),
+      provider: cfg.provider,
+      enabled: cfg.enabled,
+      cashfreeMode: cfg.provider === 'cashfree' ? cfg.cashfreeEnv : undefined,
+      hasAppId: Boolean(cfg.keyId),
+      hasSecretKey: Boolean(cfg.keySecret),
+      hasWebhookSecret: Boolean(cfg.webhookSecret || cfg.keySecret),
+      sandboxModeEnabled: SANDBOX_PAYMENT_ALLOWED,
+      webhookPath: '/api/cashfree/webhook',
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // ADVERTISEMENT SETTINGS MANAGEMENT (Draft + Publish workflow, Protected)
   // ---------------------------------------------------------------------------
@@ -1273,7 +1290,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       const requestedStoryId = typeof req.body?.storyId === 'string' ? req.body.storyId.trim() : '';
       let targetStory = state.stories.find((s) => s.id === requestedStoryId);
       if (!targetStory && requestedStoryId && !options.skipCloudHydration) {
-        const cloudStory = await fetchStoryFromFirestoreRest(requestedStoryId);
+        const cloudStory = await fetchStoryFromFirestoreRest(
+          requestedStoryId,
+          extractBearerToken(req),
+        );
         if (cloudStory && cloudStory.publicationStatus === 'published') {
           targetStory = cloudStory;
           state.stories.push(cloudStory);
@@ -2064,7 +2084,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     let story = state.stories.find((s) => s.id === storyId);
     if (!story && storyId && !options.skipCloudHydration) {
-      const cloudStory = await fetchStoryFromFirestoreRest(storyId);
+      const cloudStory = await fetchStoryFromFirestoreRest(
+        storyId,
+        extractBearerToken(req),
+      );
       if (cloudStory && cloudStory.publicationStatus === 'published') {
         story = cloudStory;
         state.stories.push(cloudStory);

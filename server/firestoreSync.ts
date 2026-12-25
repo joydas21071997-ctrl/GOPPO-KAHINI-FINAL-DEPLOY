@@ -366,20 +366,17 @@ export async function syncOrderToFirestoreRest(
   });
 }
 
-export async function fetchStoryFromFirestoreRest(storyId: string): Promise<StoryItem | null> {
+export async function fetchStoryFromFirestoreRest(
+  storyId: string,
+  preferredBearer?: string,
+): Promise<StoryItem | null> {
   const cleanId = (storyId || '').trim();
   if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) return null;
   const baseUrl = getDocBaseUrl();
   if (!baseUrl) return null;
 
-  const token = await getCloudMetadataAccessToken();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const res = await fetch(`${baseUrl}/stories/${encodeURIComponent(cleanId)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      signal: controller.signal,
-    });
+  const url = `${baseUrl}/stories/${encodeURIComponent(cleanId)}`;
+  const decodeStoryDoc = async (res: Response): Promise<StoryItem | null> => {
     if (!res.ok) return null;
     const data = (await res.json()) as { fields?: Record<string, FirestoreValue> };
     if (!data.fields) return null;
@@ -389,11 +386,40 @@ export async function fetchStoryFromFirestoreRest(storyId: string): Promise<Stor
     }
     if (!out.id || !out.title || typeof out.ticketPriceInr !== 'number') return null;
     return out as unknown as StoryItem;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const tryFetch = async (bearer?: string | null): Promise<StoryItem | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(url, {
+        headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+        signal: controller.signal,
+      });
+      return await decodeStoryDoc(res);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // 1) Try caller's Firebase ID token if provided (works for both published & staff-visible drafts)
+  if (preferredBearer && preferredBearer.split('.').length === 3) {
+    const withUser = await tryFetch(preferredBearer);
+    if (withUser) return withUser;
   }
+
+  // 2) Try public unauthenticated GET (allowed by firestore.rules for publicationStatus == 'published')
+  const publicStory = await tryFetch(null);
+  if (publicStory) return publicStory;
+
+  // 3) Fallback to GCE metadata token for IAM-enabled Cloud Run environments
+  const metaToken = await getCloudMetadataAccessToken();
+  if (metaToken) {
+    return tryFetch(metaToken);
+  }
+  return null;
 }
 
 export async function syncEntitlementToFirestoreRest(
@@ -417,19 +443,69 @@ export async function syncEntitlementToFirestoreRest(
   );
 }
 
+async function listPublishedStoriesPublic(): Promise<Array<Record<string, unknown>>> {
+  const baseUrl = getDocBaseUrl();
+  if (!baseUrl) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${baseUrl}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'stories' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'publicationStatus' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 100,
+        },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{
+      document?: { fields?: Record<string, FirestoreValue> };
+    }>;
+    const outList: Array<Record<string, unknown>> = [];
+    for (const row of rows || []) {
+      if (!row?.document?.fields) continue;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row.document.fields)) {
+        out[k] = decodeValue(v);
+      }
+      outList.push(out);
+    }
+    return outList;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function hydrateCatalogFromFirestoreIfAvailable(): Promise<{
   stories?: StoryItem[];
   categories?: Array<{ id: ContentCategory; enabledByAdmin: boolean }>;
   editors?: EditorGrant[];
 } | null> {
   const token = await getCloudMetadataAccessToken();
-  if (!token) return null;
+  const [storiesRawAuth, categoriesRaw, editorsRaw] = token
+    ? await Promise.all([
+        listCollectionDocs('stories', token),
+        listCollectionDocs('categories', token),
+        listCollectionDocs('editors', token),
+      ])
+    : [[], [], []];
 
-  const [storiesRaw, categoriesRaw, editorsRaw] = await Promise.all([
-    listCollectionDocs('stories', token),
-    listCollectionDocs('categories', token),
-    listCollectionDocs('editors', token),
-  ]);
+  // If IAM-backed metadata token returned 403 / empty, fall back to published-only public query
+  const storiesRaw =
+    storiesRawAuth.length > 0 ? storiesRawAuth : await listPublishedStoriesPublic();
 
   if (storiesRaw.length === 0 && categoriesRaw.length === 0 && editorsRaw.length === 0) {
     return null;

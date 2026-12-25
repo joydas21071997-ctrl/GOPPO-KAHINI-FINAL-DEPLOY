@@ -113,7 +113,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [cashfreeMode, setCashfreeMode] = useState<'production' | 'sandbox'>('production');
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [gatewayMessage, setGatewayMessage] = useState<string | null>(null);
-  const [paymentErrorKind, setPaymentErrorKind] = useState<'unconfigured' | 'pending_payment' | 'payment_failed'>('unconfigured');
+  const [paymentErrorKind, setPaymentErrorKind] = useState<'unconfigured' | 'pending_payment' | 'payment_failed'>('payment_failed');
 
   useEffect(() => {
     if (isOpen) {
@@ -122,7 +122,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setCashfreeMode('production');
       setSandboxBusy(false);
       setGatewayMessage(null);
-      setPaymentErrorKind('unconfigured');
+      setPaymentErrorKind('payment_failed');
     }
   }, [isOpen, story?.id, itemType]);
 
@@ -154,10 +154,39 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         language,
       }),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      setPaymentErrorKind('payment_failed');
+      setGatewayMessage(
+        language === 'hi'
+          ? 'इस डोमेन पर पेमेंट बैकएंड (/api/orders) कनेक्ट नहीं है। कृपया लाइव Express / Cloud Run URL का उपयोग करें (स्टैटिक Firebase Hosting अकेले API नहीं चलाती)।'
+          : 'এই ডোমেইনে পেমেন্ট ব্যাকএন্ড (/api/orders) সংযুক্ত নেই (HTML পেজ ফেরত এসেছে)। অনুগ্রহ করে লাইভ Express / Cloud Run URL ব্যবহার করুন।',
+      );
+      return null;
+    }
     const data = (await res.json().catch(() => null)) as CreatedOrderResponse | null;
     if (!res.ok) {
-      setGatewayMessage(data?.error || null);
+      if (res.status === 503) {
+        setPaymentErrorKind('unconfigured');
+      } else {
+        setPaymentErrorKind('payment_failed');
+      }
+      setGatewayMessage(
+        data?.error ||
+          (language === 'hi'
+            ? `ऑर्डर बनाने में समस्या आई (HTTP ${res.status})।`
+            : `অর্ডার তৈরি করা যায়নি (HTTP ${res.status})।`),
+      );
       if (data?.order) setActiveOrder(data.order);
+      return null;
+    }
+    if (!data?.order) {
+      setPaymentErrorKind('payment_failed');
+      setGatewayMessage(
+        language === 'hi'
+          ? 'सर्वर से अमान्य ऑर्डर डेटा मिला। कृपया पुनः प्रयास करें।'
+          : 'সার্ভার থেকে সঠিক অর্ডার তথ্য পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+      );
       return null;
     }
     if (data?.cashfreeMode === 'sandbox' || data?.cashfreeMode === 'production') {
@@ -174,6 +203,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         Authorization: `Bearer ${authToken}`,
       },
     });
+    const verifyContentType = verifyRes.headers.get('content-type') || '';
+    if (!verifyContentType.includes('application/json')) {
+      setActiveOrder(orderToVerify);
+      setPaymentErrorKind('payment_failed');
+      setGatewayMessage(
+        language === 'hi'
+          ? 'इस डोमेन पर पेमेंट वेरिफिकेशन बैकएंड (/api/orders/.../verify) उपलब्ध नहीं है।'
+          : 'এই ডোমেইনে পেমেন্ট যাচাই ব্যাকএন্ড (/api/orders/.../verify) পাওয়া যায়নি।',
+      );
+      setCheckoutState('failed');
+      return;
+    }
     const verifyData = await verifyRes.json().catch(() => ({}));
 
     if (verifyRes.ok && verifyData.verified) {
@@ -269,11 +310,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         return;
       }
 
+      if (createdRes.gatewayProvider === 'cashfree' && !createdRes.paymentSessionId) {
+        setPaymentErrorKind('payment_failed');
+        setGatewayMessage(
+          language === 'hi'
+            ? 'Cashfree पेमेंट सेशन नहीं बन पाया। कृपया दोबारा प्रयास करें।'
+            : 'Cashfree পেমেন্ট সেশন তৈরি হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+        );
+        setCheckoutState('failed');
+        return;
+      }
+
       // Non-Cashfree or unconfigured gateway fallback check against backend
       await new Promise((r) => setTimeout(r, 450));
       await verifyOrderWithBackend(created);
     } catch (err) {
-      setGatewayMessage(err instanceof Error ? err.message : null);
+      setPaymentErrorKind('payment_failed');
+      setGatewayMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : language === 'hi'
+            ? 'पेमेंट शुरू करने में समस्या आई। कृपया पुनः प्रयास करें।'
+            : 'পেমেন্ট শুরু করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+      );
       setCheckoutState('failed');
     }
   };
