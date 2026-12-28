@@ -229,6 +229,12 @@ jobs:
           else
             echo "Secret CASHFREE_WEBHOOK_SECRET: NOT FOUND (backend will fall back to CASHFREE_SECRET_KEY)"
           fi
+          if gcloud secrets describe "GEMINI_API_KEY" --project="$GCP_PROJECT_ID" --format="value(name)" >/dev/null 2>&1; then
+            echo "Secret GEMINI_API_KEY: EXISTS"
+            BINDINGS+=("GEMINI_API_KEY=GEMINI_API_KEY:latest")
+          else
+            echo "Secret GEMINI_API_KEY: NOT FOUND (translation will fall back to dictionary)"
+          fi
           SECRET_BINDINGS="$(IFS=','; echo "${BINDINGS[*]}")"
           echo "SECRET_BINDINGS=${SECRET_BINDINGS}" >> "$GITHUB_ENV"
 
@@ -283,6 +289,7 @@ jobs:
             --service-account="$CLOUD_RUN_RUNTIME_SA" \
             --port=8080 \
             --allow-unauthenticated \
+            --remove-env-vars="GEMINI_API_KEY" \
             --update-env-vars="^@^${ENV_VARS}" \
             --update-secrets="$SECRET_BINDINGS" \
             --quiet
