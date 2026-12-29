@@ -1,7 +1,7 @@
 # Production Cloud Run Dockerfile for Goppo Kahini Express API & Optional SSR/Static Host
 # Uses bun.lock (matches repository lockfile) and Node.js 22 runtime; zero secrets baked into image.
 
-FROM oven/bun:1.2-slim AS builder
+FROM oven/bun:1.4-slim AS builder
 WORKDIR /app
 
 # Install dependencies from frozen lockfile
