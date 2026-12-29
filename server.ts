@@ -1448,6 +1448,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     let amountInr = NPASS_MONTHLY_PRICE_INR;
     let itemTitle = 'N Pass Monthly Membership';
     let storyId: string | undefined;
+    let returnPath = itemType === 'npass_monthly' ? '/library' : '/';
 
     if (itemType === 'story_ticket') {
       const requestedStoryId = typeof req.body?.storyId === 'string' ? req.body.storyId.trim() : '';
@@ -1495,6 +1496,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       amountInr = targetStory.ticketPriceInr;
       itemTitle = targetStory.title;
       storyId = targetStory.id;
+      returnPath = getStoryPath(targetStory);
     }
 
     const gatewayCfg = resolveGatewayConfig();
@@ -1529,7 +1531,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           customerName: user.name,
           customerEmail: user.email,
           customerPhone,
-          returnUrl: `${publicBase}/?cf_order_id={order_id}`,
+          returnUrl: `${publicBase}${returnPath}?cf_order_id={order_id}`,
           notifyUrl: `${publicBase}/api/cashfree/webhook`,
           orderNote: `Goppo Kahini - ${itemTitle}`,
         });

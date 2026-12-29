@@ -79,6 +79,13 @@ import {
   getStoryPath,
   parseLocationToRoute,
 } from './utils/routes';
+import {
+  buildPendingCheckoutRecord,
+  clearPendingCheckout,
+  getPendingVerifyRetryDelayMs,
+  readPendingCheckout,
+  savePendingCheckout,
+} from './utils/pendingCheckout';
 import { POLICIES, type PolicyTabKey } from './data/policyData';
 
 const STORAGE_LANG_KEY = 'goppo_kahini_lang';
@@ -465,17 +472,39 @@ export default function App() {
     };
   }, [authToken]);
 
-  // Verify Cashfree PG redirect return (?cf_order_id=GK-...) automatically
+  // Verify Cashfree PG redirect return (?cf_order_id=GK-...) and restore pending orders after reload/PWA reopen.
   useEffect(() => {
     if (typeof window === 'undefined' || !authToken) return;
     const params = new URLSearchParams(window.location.search);
     const cfOrderId = params.get('cf_order_id')?.trim();
-    if (!cfOrderId || !/^GK-[A-Z0-9-]+$/i.test(cfOrderId)) return;
+
+    let pending = readPendingCheckout(window.localStorage);
+    if (cfOrderId && /^GK-[A-Z0-9-]+$/i.test(cfOrderId)) {
+      if (!pending || pending.orderId !== cfOrderId) {
+        pending = buildPendingCheckoutRecord({
+          orderId: cfOrderId,
+          storyId: pending?.storyId,
+          itemType: pending?.itemType || 'story_ticket',
+        });
+        savePendingCheckout(window.localStorage, pending);
+      }
+    }
+    if (!pending) return;
 
     let cancelled = false;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 1;
+
+    const clearUrlParam = () => {
+      params.delete('cf_order_id');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    };
+
+    const verifyPending = async (): Promise<'verified' | 'pending' | 'failed' | 'transient'> => {
       try {
-        const res = await fetch(`/api/orders/${encodeURIComponent(cfOrderId)}/verify`, {
+        const res = await fetch(`/api/orders/${encodeURIComponent(pending.orderId)}/verify`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -483,7 +512,9 @@ export default function App() {
           },
         });
         const data = await res.json().catch(() => null);
-        if (!cancelled && res.ok && data?.verified) {
+        if (cancelled) return 'transient';
+
+        if (res.ok && data?.verified) {
           if (data.user) setUser(data.user);
           if (Array.isArray(data.orders)) setOrders(data.orders);
           const boot = await fetch('/api/bootstrap', {
@@ -492,54 +523,112 @@ export default function App() {
           })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
-          if (!cancelled && Array.isArray(boot?.stories)) {
-            setStories(boot.stories);
+          if (!cancelled && Array.isArray(boot?.stories)) setStories(boot.stories);
+
+          clearPendingCheckout(window.localStorage);
+          const storyId = data.order?.storyId || pending.storyId;
+          if (storyId && !window.location.pathname.includes(storyId)) {
+            navigateTo({ view: 'story', storyId });
           }
           if (!cancelled) {
             setCfReturnNotice({
               kind: 'success',
               message:
                 language === 'hi'
-                  ? `भुगतान सफल (${cfOrderId})। आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।`
-                  : `পেমেন্ট সফল হয়েছে (${cfOrderId})। এই গল্পের সকল পর্ব স্থায়ীভাবে আনলক হয়েছে।`,
+                  ? `भुगतान सफल (${pending.orderId})। आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।`
+                  : `পেমেন্ট সফল হয়েছে (${pending.orderId})। এই গল্পের সকল পর্ব স্থায়ীভাবে আনলক হয়েছে।`,
             });
           }
-        } else if (!cancelled) {
-          if (Array.isArray(data?.orders)) setOrders(data.orders);
-          if (res.status === 402 || data?.reason === 'PAYMENT_NOT_COMPLETED') {
+          clearUrlParam();
+          return 'verified';
+        }
+
+        if (Array.isArray(data?.orders)) setOrders(data.orders);
+        if (res.status === 402 || data?.reason === 'PAYMENT_NOT_COMPLETED') {
+          if (!cancelled) {
             setCfReturnNotice({
               kind: 'pending',
               message:
                 language === 'hi'
-                  ? `भुगतान अभी लंबित है (${cfOrderId})। पुष्टि होने पर कहानी अपने आप अनलॉक हो जाएगी।`
-                  : `পেমেন্ট এখনো পেন্ডিং আছে (${cfOrderId})। যাচাই সম্পন্ন হলে গল্পটি স্বয়ংক্রিয়ভাবে আনলক হবে।`,
-            });
-          } else {
-            setCfReturnNotice({
-              kind: 'failed',
-              message:
-                language === 'hi'
-                  ? `भुगतान पूरा नहीं हुआ (${cfOrderId})। कोई भी पेड एपिसोड अनलॉक नहीं हुआ है।`
-                  : `পেমেন্ট সম্পন্ন হয়নি (${cfOrderId})। কোনো পেইড পর্ব আনলক হয়নি।`,
+                  ? `भुगतान अभी लंबित है (${pending.orderId})। पुष्टि होने पर कहानी अपने आप अनलॉक हो जाएगी।`
+                  : `পেমেন্ট এখনো পেন্ডিং আছে (${pending.orderId})। যাচাই সম্পন্ন হলে গল্পটি স্বয়ংক্রিয়ভাবে আনলক হবে।`,
             });
           }
+          return 'pending';
         }
+
+        clearPendingCheckout(window.localStorage);
+        if (!cancelled) {
+          setCfReturnNotice({
+            kind: 'failed',
+            message:
+              language === 'hi'
+                ? `भुगतान पूरा नहीं हुआ (${pending.orderId})। कोई भी पेड एपिसोड अनलॉक नहीं हुआ है।`
+                : `পেমেন্ট সম্পন্ন হয়নি (${pending.orderId})। কোনো পেইড পর্ব আনলক হয়নি।`,
+          });
+        }
+        clearUrlParam();
+        return 'failed';
       } catch {
-        // Silent fallback; user can verify inside Library/Checkout
-      } finally {
-        if (!cancelled && typeof window !== 'undefined') {
-          params.delete('cf_order_id');
-          const nextSearch = params.toString();
-          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
-          window.history.replaceState({}, '', nextUrl);
+        return 'transient';
+      }
+    };
+
+    const scheduleRetry = () => {
+      if (cancelled) return;
+      timer = setTimeout(async () => {
+        const result = await verifyPending();
+        if (cancelled) return;
+        if (result === 'pending' || result === 'transient') {
+          attempt += 1;
+          if (attempt <= 8) scheduleRetry();
         }
+      }, getPendingVerifyRetryDelayMs(attempt));
+      attempt += 1;
+    };
+
+    void (async () => {
+      const result = await verifyPending();
+      if (cancelled) return;
+      if (result === 'pending' || result === 'transient') {
+        if (attempt <= 8) scheduleRetry();
       }
     })();
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        attempt = 1;
+        void verifyPending();
+      }
+    };
+    const handleFocus = () => {
+      attempt = 1;
+      void verifyPending();
+    };
+    const handlePageShow = () => {
+      attempt = 1;
+      void verifyPending();
+    };
+    const handleOnline = () => {
+      attempt = 1;
+      void verifyPending();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('online', handleOnline);
     };
-  }, [authToken]);
+  }, [authToken, language]);
+
 
   // Real-Time Firestore Listener + PWA Resume Refresh for Published Ad Configuration
   useEffect(() => {

@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, CreditCard, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import {
+  buildPendingCheckoutRecord,
+  clearPendingCheckout,
+  getPendingVerifyRetryDelayMs,
+  isStandaloneDisplayMode,
+  readPendingCheckout,
+  savePendingCheckout,
+  shouldUseSelfRedirect,
+} from '../utils/pendingCheckout';
 import type {
   CheckoutState,
   Language,
@@ -107,7 +116,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onRequireLogin,
   onOrderUpdated,
 }) => {
-  const [checkoutState, setCheckoutState] = useState<CheckoutState>('ready');
+  const [checkoutState, setCheckoutState] = useState<CheckoutState | 'redirecting'>('ready');
   const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
   const [cashfreeMode, setCashfreeMode] = useState<'production' | 'sandbox'>('production');
@@ -192,11 +201,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (data?.cashfreeMode === 'sandbox' || data?.cashfreeMode === 'production') {
       setCashfreeMode(data.cashfreeMode);
     }
+    if (data?.order?.orderId) {
+      savePendingCheckout(
+        typeof window !== 'undefined' ? window.localStorage : null,
+        buildPendingCheckoutRecord({
+          orderId: data.order.orderId,
+          storyId: story?.id,
+          itemType,
+        }),
+      );
+    }
     return data;
   };
 
-  const verifyOrderWithBackend = async (orderToVerify: OrderRecord) => {
-    const verifyRes = await fetch(`/api/orders/${orderToVerify.orderId}/verify`, {
+  const verifyOrderWithBackend = async (
+    orderId: string,
+    fallbackOrder: OrderRecord | null = null,
+  ): Promise<'verified' | 'pending' | 'failed' | 'unconfigured'> => {
+    const verifyRes = await fetch(`/api/orders/${encodeURIComponent(orderId)}/verify`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -205,15 +227,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     });
     const verifyContentType = verifyRes.headers.get('content-type') || '';
     if (!verifyContentType.includes('application/json')) {
-      setActiveOrder(orderToVerify);
+      if (fallbackOrder) setActiveOrder(fallbackOrder);
       setPaymentErrorKind('payment_failed');
       setGatewayMessage(
         language === 'hi'
           ? 'इस डोमेन पर पेमेंट वेरिफिकेशन बैकएंड (/api/orders/.../verify) उपलब्ध नहीं है।'
-          : 'এই ডোমেইনে পেমেন্ট যাচাই ব্যাকএন্ড (/api/orders/.../verify) পাওয়া যায়নি।',
+          : 'এই ডোমেইনে পেমেন্ট যাচাই ব্যাকএন্ড (/api/orders/.../verify) পাওয়া যায়নি।',
       );
       setCheckoutState('failed');
-      return;
+      return 'failed';
     }
     const verifyData = await verifyRes.json().catch(() => ({}));
 
@@ -221,39 +243,118 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setActiveOrder(verifyData.order);
       setGatewayMessage(null);
       setCheckoutState('successful');
+      clearPendingCheckout(typeof window !== 'undefined' ? window.localStorage : null);
       onOrderUpdated({
         user: verifyData.user,
         orders: verifyData.orders || [],
         unlockedStory: story,
       });
-    } else {
-      setActiveOrder(verifyData.order || orderToVerify);
-      if (verifyData?.reason === 'LIVE_GATEWAY_NOT_AUTHORIZED' || verifyRes.status === 503) {
-        setPaymentErrorKind('unconfigured');
-        setGatewayMessage(null);
-      } else if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED' || verifyRes.status === 402) {
-        setPaymentErrorKind('pending_payment');
-        setGatewayMessage(
-          language === 'hi'
-            ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "भुगतान सत्यापित करें" पर क्लिक करें।'
-            : 'পেমেন্ট এখনো সম্পূর্ণ হয়নি। আপনি পেমেন্ট করে থাকলে নিচে "পেমেন্ট যাচাই করুন" বাটনে ক্লিক করুন।',
-        );
-      } else {
-        setPaymentErrorKind('payment_failed');
-        setGatewayMessage(
-          typeof verifyData?.error === 'string' && verifyData.error
-            ? verifyData.error
-            : language === 'hi'
-              ? 'भुगतान पूरा नहीं हो सका। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
-              : 'পেমেন্ট সম্পন্ন হয়নি। কোনো পেইড পর্ব আনলক করা হয়নি।',
-        );
-      }
-      setCheckoutState('failed');
-      if (verifyData.orders) {
-        onOrderUpdated({ orders: verifyData.orders });
-      }
+      return 'verified';
     }
+
+    const returnedOrder = (verifyData.order as OrderRecord | undefined) || fallbackOrder;
+    if (returnedOrder) setActiveOrder(returnedOrder);
+
+    if (verifyData?.reason === 'LIVE_GATEWAY_NOT_AUTHORIZED' || verifyRes.status === 503) {
+      setPaymentErrorKind('unconfigured');
+      setGatewayMessage(null);
+      setCheckoutState('failed');
+      if (verifyData.orders) onOrderUpdated({ orders: verifyData.orders });
+      return 'unconfigured';
+    }
+
+    if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED' || verifyRes.status === 402) {
+      setPaymentErrorKind('pending_payment');
+      setGatewayMessage(
+        language === 'hi'
+          ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "भुगतान सत्यापित करें" पर क्लिक करें।'
+          : 'পেমেন্ট এখনো সম্পূর্ণ হয়নি। আপনি পেমেন্ট করে থাকলে নিচে "পেমেন্ট যাচাই করুন" বাটনে ক্লিক করুন।',
+      );
+      setCheckoutState('failed');
+      if (verifyData.orders) onOrderUpdated({ orders: verifyData.orders });
+      return 'pending';
+    }
+
+    if (verifyRes.status === 400 || verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 404 || verifyRes.status === 409) {
+      clearPendingCheckout(typeof window !== 'undefined' ? window.localStorage : null);
+    }
+    setPaymentErrorKind('payment_failed');
+    setGatewayMessage(
+      typeof verifyData?.error === 'string' && verifyData.error
+        ? verifyData.error
+        : language === 'hi'
+          ? 'भुगतान पूरा नहीं हो सका। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
+          : 'পেমেন্ট সম্পন্ন হয়নি। কোনো পেইড পর্ব আনলক করা হয়নি।',
+    );
+    setCheckoutState('failed');
+    if (verifyData.orders) onOrderUpdated({ orders: verifyData.orders });
+    return 'failed';
   };
+
+  useEffect(() => {
+    if (!isOpen || !user || !authToken) return;
+    const pending = readPendingCheckout(typeof window !== 'undefined' ? window.localStorage : null);
+    if (!pending || pending.itemType !== itemType) return;
+    if (itemType === 'story_ticket' && story?.id && pending.storyId && pending.storyId !== story.id) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      await verifyOrderWithBackend(pending.orderId, null);
+      if (cancelled) return;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user?.id, authToken, itemType, story?.id]);
+
+  useEffect(() => {
+    if (!isOpen || !user || !authToken || !activeOrder || activeOrder.status !== 'PENDING') return;
+    if (checkoutState !== 'failed' || paymentErrorKind !== 'pending_payment') return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 1;
+
+    const poll = () => {
+      if (cancelled) return;
+      void (async () => {
+        const status = await verifyOrderWithBackend(activeOrder.orderId, activeOrder);
+        if (cancelled) return;
+        if (status === 'pending' || status === 'unconfigured') {
+          timer = setTimeout(poll, getPendingVerifyRetryDelayMs(attempt));
+          attempt += 1;
+        }
+      })();
+    };
+
+    timer = setTimeout(poll, getPendingVerifyRetryDelayMs(attempt));
+    attempt += 1;
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void verifyOrderWithBackend(activeOrder.orderId, activeOrder);
+      }
+    };
+    const handleFocus = () => {
+      void verifyOrderWithBackend(activeOrder.orderId, activeOrder);
+    };
+    const handlePageShow = () => {
+      void verifyOrderWithBackend(activeOrder.orderId, activeOrder);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [isOpen, user?.id, authToken, activeOrder?.orderId, activeOrder?.status, checkoutState, paymentErrorKind]);
 
   const handleStandardPaymentAttempt = async () => {
     if (!user || !authToken) {
@@ -282,16 +383,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setActiveOrder(created);
 
       if (createdRes.gatewayProvider === 'cashfree' && createdRes.paymentSessionId) {
+        const useSelfRedirect = shouldUseSelfRedirect({
+          userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+          isStandalone: isStandaloneDisplayMode(),
+        });
+        if (useSelfRedirect) {
+          setCheckoutState('redirecting');
+        }
         const CashfreeFactory = await loadCashfreeJsSdk();
         const cashfree = CashfreeFactory({
           mode: (createdRes.cashfreeMode || cashfreeMode) === 'sandbox' ? 'sandbox' : 'production',
         });
         const cfResult = await cashfree.checkout({
           paymentSessionId: createdRes.paymentSessionId,
-          redirectTarget: '_modal',
+          redirectTarget: useSelfRedirect ? '_self' : '_modal',
         });
 
         if (cfResult?.redirect) {
+          setCheckoutState('redirecting');
           return;
         }
         if (cfResult?.error) {
@@ -306,7 +415,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           return;
         }
 
-        await verifyOrderWithBackend(created);
+        await verifyOrderWithBackend(created.orderId, created);
         return;
       }
 
@@ -323,7 +432,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       // Non-Cashfree or unconfigured gateway fallback check against backend
       await new Promise((r) => setTimeout(r, 450));
-      await verifyOrderWithBackend(created);
+      await verifyOrderWithBackend(created.orderId, created);
     } catch (err) {
       setPaymentErrorKind('payment_failed');
       setGatewayMessage(
@@ -380,8 +489,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const handleRetry = () => {
-    setActiveOrder(null);
     setGatewayMessage(null);
+    if (
+      activeOrder?.status === 'PENDING' &&
+      activeOrder.gatewayProvider === 'cashfree' &&
+      activeOrder.paymentSessionId
+    ) {
+      void handleStandardPaymentAttempt();
+      return;
+    }
+    setActiveOrder(null);
     setCheckoutState('ready');
   };
 
@@ -542,6 +659,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
 
+              {/* STATE 2B: REDIRECTING TO CASHFREE */}
+              {checkoutState === 'redirecting' && (
+                <div className="py-8 flex flex-col items-center justify-center text-center space-y-3">
+                  <Loader2 className="h-9 w-9 text-[#EF4444] animate-spin" />
+                  <p className="text-base font-semibold text-[#F5F2EB]">
+                    {language === 'hi'
+                      ? 'Cashfree पेमेंट पेज पर जा रहे हैं...'
+                      : 'Cashfree পেমেন্ট পেজে নিয়ে যাওয়া হচ্ছে...'}
+                  </p>
+                  <p className="text-xs text-[#A69E95] max-w-sm">
+                    {language === 'hi'
+                      ? 'भुगतान पूरा होने के बाद आप इसी गल्प पेज पर वापस आएंगे।'
+                      : 'পেমেন্ট সম্পন্ন হওয়ার পর আপনি এই গল্পের পেজেই ফিরে আসবেন।'}
+                  </p>
+                </div>
+              )}
+
               {/* STATE 3: PAYMENT FAILED / PENDING VERIFICATION + RETRY */}
               {checkoutState === 'failed' && (
                 <div className="space-y-4">
@@ -586,7 +720,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         type="button"
                         onClick={async () => {
                           setCheckoutState('pending');
-                          await verifyOrderWithBackend(activeOrder);
+                          await verifyOrderWithBackend(activeOrder.orderId, activeOrder);
                         }}
                         className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-sm font-semibold transition-all cursor-pointer"
                       >
