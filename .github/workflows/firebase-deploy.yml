@@ -270,16 +270,16 @@ jobs:
         run: |
           set -euo pipefail
           ENV_VARS="NODE_ENV=production"
-          ENV_VARS="${ENV_VARS}@APP_URL=https://goppokahini.in"
-          ENV_VARS="${ENV_VARS}@CASHFREE_ENV=PRODUCTION"
-          ENV_VARS="${ENV_VARS}@CASHFREE_API_URL=https://api.cashfree.com/pg"
-          ENV_VARS="${ENV_VARS}@ALLOW_SANDBOX_PAYMENT=false"
-          ENV_VARS="${ENV_VARS}@OWNER_ADMIN_EMAILS=joydas.21071997@gmail.com"
-          ENV_VARS="${ENV_VARS}@FIREBASE_PROJECT_ID=goppo-kahini"
-          ENV_VARS="${ENV_VARS}@FIREBASE_DATABASE_ID=ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb"
-          ENV_VARS="${ENV_VARS}@FIREBASE_STORAGE_BUCKET=goppo-kahini.firebasestorage.app"
+          ENV_VARS="${ENV_VARS}|APP_URL=https://goppokahini.in"
+          ENV_VARS="${ENV_VARS}|CASHFREE_ENV=PRODUCTION"
+          ENV_VARS="${ENV_VARS}|CASHFREE_API_URL=https://api.cashfree.com/pg"
+          ENV_VARS="${ENV_VARS}|ALLOW_SANDBOX_PAYMENT=false"
+          ENV_VARS="${ENV_VARS}|OWNER_ADMIN_EMAILS=joydas.21071997@gmail.com"
+          ENV_VARS="${ENV_VARS}|FIREBASE_PROJECT_ID=goppo-kahini"
+          ENV_VARS="${ENV_VARS}|FIREBASE_DATABASE_ID=ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb"
+          ENV_VARS="${ENV_VARS}|FIREBASE_STORAGE_BUCKET=goppo-kahini.firebasestorage.app"
           if [ -n "$ADMIN_ALLOWED_ORIGINS" ]; then
-            ENV_VARS="${ENV_VARS}@ADMIN_ALLOWED_ORIGINS=${ADMIN_ALLOWED_ORIGINS}"
+            ENV_VARS="${ENV_VARS}|ADMIN_ALLOWED_ORIGINS=${ADMIN_ALLOWED_ORIGINS}"
           fi
 
           gcloud run deploy "$GCP_SERVICE_NAME" \
@@ -290,7 +290,7 @@ jobs:
             --port=8080 \
             --allow-unauthenticated \
             --remove-env-vars="GEMINI_API_KEY" \
-            --update-env-vars="^@^${ENV_VARS}" \
+            --update-env-vars="^|^${ENV_VARS}" \
             --update-secrets="$SECRET_BINDINGS" \
             --quiet
 
