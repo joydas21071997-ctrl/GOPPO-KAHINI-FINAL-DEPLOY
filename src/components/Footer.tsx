@@ -40,11 +40,18 @@ export const Footer: React.FC<FooterProps> = ({
             <p className="text-xs sm:text-sm text-[#9E968F] leading-relaxed max-w-sm">
               {t.footer.aboutText}
             </p>
-            <div className="pt-2 flex items-center gap-2">
+            <div className="pt-2 flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.06] text-[11px] text-[#A69E95] font-mono-num">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#EF4444]" />
                 <span>{language === 'bn' ? 'ডিজিটাল কপিরাইট সুরক্ষিত' : 'डिजिटल कॉपीराइट सुरक्षित'}</span>
               </span>
+              <a
+                href="/affiliate/register"
+                onClick={(e) => handleRouteLink(e, { view: 'affiliate', tab: 'register' })}
+                className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9C4AFF] hover:to-[#6B26DF] text-white text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
+              >
+                {language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
+              </a>
             </div>
           </div>
 
@@ -115,6 +122,15 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-[#F5F2EB] transition-colors cursor-pointer inline-block"
                 >
                   {t.nav.loginRegister}
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/affiliate"
+                  onClick={(e) => handleRouteLink(e, { view: 'affiliate', tab: 'landing' })}
+                  className="text-[#C490FF] hover:text-[#F2C94C] transition-colors cursor-pointer inline-block font-medium"
+                >
+                  {language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
                 </a>
               </li>
             </ul>

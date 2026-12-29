@@ -1,4 +1,5 @@
 import type { ContentCategory, Episode, Language, StoryItem } from '../types/content';
+import type { AffiliateSectionTab } from '../types/affiliate';
 
 export type StoryCollectionFilter = ContentCategory | 'all' | 'free' | 'premium' | 'videos';
 
@@ -18,6 +19,7 @@ export type ActiveRoute =
   | { view: 'page'; page: InfoPageKey }
   | { view: 'npass' }
   | { view: 'library'; initialTab?: string }
+  | { view: 'affiliate'; tab?: AffiliateSectionTab }
   | { view: 'admin' };
 
 export const INFO_PAGE_PATHS: Record<InfoPageKey, string> = {
@@ -101,6 +103,10 @@ export function getRoutePath(route: ActiveRoute, stories: StoryItem[] = []): str
       return INFO_PAGE_PATHS[route.page] || '/';
     case 'library':
       return route.initialTab === 'account' ? '/account' : '/library';
+    case 'affiliate':
+      return route.tab && route.tab !== 'landing'
+        ? `/affiliate/${route.tab}`
+        : '/affiliate';
     case 'admin':
       return '/admin';
     case 'episode':
@@ -154,6 +160,16 @@ export function parseLocationToRoute(
 
   if (cleanPath === '/library') return { view: 'library', initialTab: 'my_stories' };
   if (cleanPath === '/account') return { view: 'library', initialTab: 'account' };
+  if (cleanPath === '/affiliate') return { view: 'affiliate', tab: 'landing' };
+  if (cleanPath === '/affiliate/landing') return { view: 'affiliate', tab: 'landing' };
+  if (cleanPath === '/affiliate/register') return { view: 'affiliate', tab: 'register' };
+  if (cleanPath === '/affiliate/status') return { view: 'affiliate', tab: 'status' };
+  if (cleanPath === '/affiliate/dashboard') return { view: 'affiliate', tab: 'dashboard' };
+  if (cleanPath === '/affiliate/links') return { view: 'affiliate', tab: 'links' };
+  if (cleanPath === '/affiliate/commissions') return { view: 'affiliate', tab: 'commissions' };
+  if (cleanPath === '/affiliate/payments') return { view: 'affiliate', tab: 'payments' };
+  if (cleanPath === '/affiliate/withdraw') return { view: 'affiliate', tab: 'withdraw' };
+  if (cleanPath === '/affiliate/profile') return { view: 'affiliate', tab: 'profile' };
   if (cleanPath === '/admin') return { view: 'admin' };
 
   const episodeMatch = cleanPath.match(/^\/episode\/([^/]+)$/);

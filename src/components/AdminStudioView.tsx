@@ -102,6 +102,7 @@ import { createDefaultAdSettings, normalizeAdSettings } from '../utils/adConfig'
 import { getStoryPath } from '../utils/routes';
 import { INITIAL_STORIES } from '../../server/catalogSeed';
 import { ArtworkImage } from './ArtworkImage';
+import { AdminAffiliatePanel } from './AdminAffiliatePanel';
 
 const DEMO_STORY_IDS = new Set(INITIAL_STORIES.map((s) => s.id));
 const LOCAL_STORY_DRAFT_KEY = 'goppo_admin_story_draft_v1';
@@ -175,6 +176,8 @@ interface AdminStudioViewProps {
   user: UserProfile | null;
   categories: CategoryConfig[];
   nPassPriceInr?: number;
+  language?: Language;
+  onChangeLanguage?: (lang: Language) => void;
   adSettings?: AdSettings;
   onAdSettingsUpdated?: (settings: AdSettings) => void;
   onCatalogUpdated: (payload: {
@@ -207,6 +210,8 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   user,
   categories,
   nPassPriceInr = 9,
+  language = 'bn',
+  onChangeLanguage,
   adSettings,
   onAdSettingsUpdated,
   onCatalogUpdated,
@@ -214,7 +219,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
   onAdminLogout,
   onSwitchToLiveSite,
 }) => {
-  // Tabs: 'catalog' | 'create_edit' | 'audio_recorder' | 'platform_settings' | 'ad_management' | 'firebase_hub' | 'users_orders' | 'editors_rbac'
+  // Tabs: 'catalog' | 'create_edit' | 'audio_recorder' | 'platform_settings' | 'ad_management' | 'firebase_hub' | 'users_orders' | 'editors_rbac' | 'affiliate_management'
   const [activeTab, setActiveTab] = useState<
     | 'catalog'
     | 'create_edit'
@@ -224,6 +229,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
     | 'firebase_hub'
     | 'users_orders'
     | 'editors_rbac'
+    | 'affiliate_management'
   >('catalog');
 
   const [adConfig, setAdConfig] = useState<AdSettings>(() =>
@@ -2507,6 +2513,10 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           { id: 'editors_rbac' as const, label: `👑 এডিটর ও রোল (${allEditors.length})` },
           { id: 'firebase_hub' as const, label: '🔥 ফায়ারবেস ব্যাকএন্ড হাব' },
           { id: 'users_orders' as const, label: `👥 কাস্টমার ডেটা ও অর্ডার (${allUsers.length})` },
+          {
+            id: 'affiliate_management' as const,
+            label: language === 'hi' ? 'एफिलिएट प्रबंधन (Demo)' : 'অ্যাফিলিয়েট ম্যানেজমেন্ট (Demo)',
+          },
         ]
       : []),
   ];
@@ -6069,6 +6079,10 @@ service firebase.storage {
           </div>
         );
       })()}
+
+      {effectiveTab === 'affiliate_management' && isOwnerAdmin && (
+        <AdminAffiliatePanel language={language} onChangeLanguage={onChangeLanguage} />
+      )}
     </div>
   );
 };

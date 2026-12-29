@@ -159,6 +159,22 @@ export const Header: React.FC<HeaderProps> = ({
             {t.nav.library}
           </a>
 
+          <a
+            href="/affiliate"
+            onClick={(e) => {
+              e.preventDefault();
+              onSearchChange('');
+              handleNavClick({ view: 'affiliate', tab: 'landing' });
+            }}
+            className={`relative px-3 py-1.5 rounded-xl text-xs xl:text-sm transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              activeRoute.view === 'affiliate'
+                ? 'bg-[#8B2EFF]/20 border border-[#8B2EFF]/40 text-white font-semibold shadow-sm'
+                : 'text-[#C490FF] hover:text-white hover:bg-white/[0.04]'
+            }`}
+          >
+            {language === 'hi' ? 'एफिलिएट' : 'অ্যাফিলিয়েট'}
+          </a>
+
           {(user?.role === 'admin' || user?.role === 'editor') && (
             <a
               href="/admin"
@@ -353,6 +369,22 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Library className="h-4 w-4 text-[#EF4444]" />
               <span>{t.nav.library}</span>
+            </a>
+
+            <a
+              href="/affiliate"
+              onClick={(e) => {
+                e.preventDefault();
+                handleNavClick({ view: 'affiliate', tab: 'landing' });
+              }}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-left text-sm font-medium cursor-pointer ${
+                activeRoute.view === 'affiliate'
+                  ? 'bg-[#8B2EFF]/20 text-white border border-[#8B2EFF]/40'
+                  : 'text-[#C490FF] hover:text-white hover:bg-white/[0.04]'
+              }`}
+            >
+              <Sparkles className="h-4 w-4 text-[#F2C94C]" />
+              <span>{language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}</span>
             </a>
 
             <a

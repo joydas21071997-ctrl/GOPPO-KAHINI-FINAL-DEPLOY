@@ -96,6 +96,7 @@ interface UserLibraryViewProps {
   onPlayTrailer: (story: StoryItem) => void;
   onResumeTrack: (story: StoryItem, episode: Episode | undefined, isTrailer: boolean, pos: number) => void;
   onOpenAdmin: () => void;
+  onOpenAffiliate?: () => void;
 }
 
 type LibraryTab =
@@ -138,6 +139,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   onPlayTrailer,
   onResumeTrack,
   onOpenAdmin,
+  onOpenAffiliate,
 }) => {
   const [activeTab, setActiveTab] = useState<LibraryTab>(
     normalizeTab(initialTab) || (user ? 'my_stories' : 'account'),
@@ -1062,6 +1064,28 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                       </p>
                     )}
                   </div>
+
+                  {onOpenAffiliate && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-white/[0.06]">
+                      <div>
+                        <span className="text-sm font-medium text-white block">
+                          {language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
+                        </span>
+                        <span className="text-[11px] text-[#BFB5D6]">
+                          {language === 'hi'
+                            ? 'आवेदन करके स्वीकृति के बाद कहानियाँ शेयर करें।'
+                            : 'আবেদন ও অ্যাডমিন অনুমোদনের পর গল্প শেয়ার করে আয় করুন।'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenAffiliate}
+                        className="min-h-[38px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9C4AFF] hover:to-[#6B26DF] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
+                      </button>
+                    </div>
+                  )}
 
                   <button
                     type="button"

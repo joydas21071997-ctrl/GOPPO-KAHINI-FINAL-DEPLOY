@@ -47,6 +47,7 @@ import { CheckoutModal } from './components/CheckoutModal';
 import { AudioPlayer, type ActiveTrack } from './components/AudioPlayer';
 import { UserLibraryView } from './components/UserLibraryView';
 import { AdminStudioView } from './components/AdminStudioView';
+import { AffiliatePortalView } from './components/AffiliatePortalView';
 import { Footer } from './components/Footer';
 import { PolicyModal } from './components/PolicyModal';
 import { NotificationPermissionModal } from './components/NotificationPermissionModal';
@@ -870,6 +871,7 @@ export default function App() {
     const isAdFree =
       user?.membership.status === 'ACTIVE' ||
       activeRoute.view === 'admin' ||
+      activeRoute.view === 'affiliate' ||
       isPurchasedStoryPage;
 
     const currentPageKey =
@@ -1282,6 +1284,16 @@ export default function App() {
             : 'আমার লাইব্রেরি | My Library – Goppo Kahini';
         nextDescription =
           'Manage your Goppo Kahini listener profile, playback progress, and unlocked stories.';
+      } else if (activeRoute.view === 'affiliate') {
+        canonicalPath = getRoutePath(activeRoute);
+        nextTitle =
+          language === 'hi'
+            ? 'एफिलिएट प्रोग्राम (15%) | Affiliate Program – Goppo Kahini'
+            : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%) | Affiliate Program – Goppo Kahini';
+        nextDescription =
+          language === 'hi'
+            ? 'Goppo Kahini एफिलिएट पार्टनर प्रोग्राम — पहली पात्र स्टोरी टिकट बिक्री पर 15% कमीशन (डेमो प्रीव्यू)।'
+            : 'Goppo Kahini অ্যাফিলিয়েট পার্টনার প্রোগ্রাম — প্রথম যোগ্য স্টোরি টিকিট বিক্রয়ে ১৫% কমিশন (ডেমো প্রিভিউ)।';
       } else if (activeRoute.view === 'admin') {
         canonicalPath = '/admin';
         nextTitle = 'Admin Studio – Goppo Kahini';
@@ -2331,6 +2343,22 @@ export default function App() {
                   }
                 }}
                 onOpenAdmin={() => navigateTo({ view: 'admin' })}
+                onOpenAffiliate={() => navigateTo({ view: 'affiliate', tab: 'landing' })}
+              />
+            )}
+
+            {/* VIEW 4B: AFFILIATE PROGRAM PORTAL (FRONTEND DEMO) */}
+            {activeRoute.view === 'affiliate' && (
+              <AffiliatePortalView
+                language={language}
+                onChangeLanguage={handleLanguageChange}
+                stories={stories}
+                user={user}
+                activeTab={activeRoute.tab || 'landing'}
+                onTabChange={(nextTab) =>
+                  navigateTo({ view: 'affiliate', tab: nextTab })
+                }
+                onNavigate={(r) => navigateTo(r)}
               />
             )}
 
@@ -2341,6 +2369,8 @@ export default function App() {
                 user={user}
                 categories={categories}
                 nPassPriceInr={nPassPriceInr}
+                language={language}
+                onChangeLanguage={handleLanguageChange}
                 adSettings={adSettings}
                 onAdSettingsUpdated={(updatedAds) => {
                   setAdSettings(updatedAds);
