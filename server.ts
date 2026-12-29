@@ -1948,7 +1948,9 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         const orderStatus = String(cfOrder?.order_status || '').toUpperCase();
 
         if (!orderId) {
-          res.status(400).json({ error: 'Missing order_id in webhook payload.' });
+          // Cashfree Dashboard Test sends a signed sample payload with no order_id.
+          // Acknowledge it with 2xx so the endpoint test passes; nothing to apply.
+          res.json({ ok: true, ignored: true, reason: 'MISSING_ORDER_ID' });
           return;
         }
 
