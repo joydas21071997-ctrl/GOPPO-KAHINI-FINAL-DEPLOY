@@ -1373,6 +1373,34 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     return `${proto}://${host}`;
   };
 
+  const isSafeReturnPath = (value: unknown): value is string => {
+    if (typeof value !== 'string' || value.length === 0) return false;
+    if (!value.startsWith('/') || value.startsWith('//')) return false;
+    if (value.includes('://') || value.includes('\\')) return false;
+    if (/[<>"'`]/.test(value)) return false;
+    const pathname = value.split('?')[0];
+    const allowed = [
+      '/',
+      '/story/',
+      '/series/',
+      '/video/',
+      '/episode/',
+      '/library',
+      '/account',
+      '/audio-series',
+      '/videos',
+      '/premium',
+      '/free-stories',
+      '/stories',
+      '/affiliate',
+      '/admin',
+    ];
+    return allowed.some((prefix) => {
+      if (prefix === '/') return pathname === '/';
+      return pathname === prefix || pathname.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`);
+    });
+  };
+
   const lookupAuthoritativeStory = async (
     storyId: string,
     preferredBearer?: string,
@@ -1494,6 +1522,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     const language: Language = req.body?.language === 'hi' ? 'hi' : 'bn';
     const customerPhone =
       typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim() : undefined;
+    const requestedReturnPath =
+      typeof req.body?.returnPath === 'string' ? req.body.returnPath.trim() : '';
 
     let amountInr = NPASS_MONTHLY_PRICE_INR;
     let itemTitle = 'N Pass Monthly Membership';
@@ -1547,6 +1577,19 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       itemTitle = targetStory.title;
       storyId = targetStory.id;
       returnPath = getStoryPath(targetStory);
+    }
+
+    if (itemType === 'npass_monthly') {
+      if (isSafeReturnPath(requestedReturnPath)) {
+        returnPath = requestedReturnPath;
+      }
+    } else if (
+      storyId &&
+      isSafeReturnPath(requestedReturnPath) &&
+      /^\/(story|series|video|episode)\//.test(requestedReturnPath) &&
+      requestedReturnPath.includes(storyId)
+    ) {
+      returnPath = requestedReturnPath;
     }
 
     const gatewayCfg = resolveGatewayConfig();

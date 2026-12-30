@@ -261,3 +261,50 @@ describe('payment verification retry', () => {
     expect(replayData.verified).toBe(true);
   });
 });
+describe('payment return path safety', () => {
+  test('ignores unsafe client-provided returnPath and uses the story page', async () => {
+    const login = await loginListener();
+    const res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${login.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+        returnPath: 'https://evil.example/steal',
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(lastCreateBody?.order_meta).toMatchObject({
+      return_url: `${EXPECTED_BASE}/series/${STORY_ID}?cf_order_id={order_id}`,
+    });
+  });
+
+  test('accepts a safe matching returnPath', async () => {
+    const login = await loginListener();
+    const res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${login.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+        returnPath: `/series/${STORY_ID}`,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(lastCreateBody?.order_meta).toMatchObject({
+      return_url: `${EXPECTED_BASE}/series/${STORY_ID}?cf_order_id={order_id}`,
+    });
+  });
+});

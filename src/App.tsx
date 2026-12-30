@@ -246,6 +246,12 @@ export default function App() {
     kind: 'success' | 'pending' | 'failed';
     message: string;
   } | null>(null);
+  const [paymentSuccess, setPaymentSuccess] = useState<{
+    orderId: string;
+    storyId?: string;
+    itemTitle?: string;
+    amountInr?: number;
+  } | null>(null);
 
   // Share Modal State (used from Hero)
   const [heroShareStory, setHeroShareStory] = useState<StoryItem | null>(null);
@@ -532,13 +538,13 @@ export default function App() {
             navigateTo({ view: 'story', storyId });
           }
           if (!cancelled) {
-            setCfReturnNotice({
-              kind: 'success',
-              message:
-                language === 'hi'
-                  ? `भुगतान सफल (${pending.orderId})। आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।`
-                  : `পেমেন্ট সফল হয়েছে (${pending.orderId})। এই গল্পের সকল পর্ব স্থায়ীভাবে আনলক হয়েছে।`,
+            setPaymentSuccess({
+              orderId: pending.orderId,
+              storyId,
+              itemTitle: data.order?.itemTitle,
+              amountInr: data.order?.amountInr,
             });
+            setCfReturnNotice(null);
           }
           clearUrlParam();
           return 'verified';
@@ -1534,6 +1540,20 @@ export default function App() {
     }
   }, [activeCollectionFilter, t]);
 
+  useEffect(() => {
+    if (!paymentSuccess) return;
+    const timer = setTimeout(() => {
+      const sid = paymentSuccess.storyId;
+      setPaymentSuccess(null);
+      if (sid) {
+        navigateTo({ view: 'story', storyId: sid });
+      } else {
+        navigateTo({ view: 'library', initialTab: 'my_stories' });
+      }
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [paymentSuccess]);
+
   return (
     <div
       className={`min-h-screen flex flex-col bg-[#1F0B0B]/70 text-[#F5F2EB] selection:bg-red-600/30 selection:text-white ${
@@ -1541,6 +1561,66 @@ export default function App() {
       }`}
     >
       {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
+      {paymentSuccess && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Payment Successful"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-gradient-to-b from-[#16131A] via-[#100D14] to-[#09080B] border border-emerald-500/30 shadow-2xl p-6 text-center space-y-4 text-[#F5F2EB]">
+            <div className="mx-auto inline-flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
+              <ShieldCheck className="h-7 w-7" />
+            </div>
+            <h2 className="font-editorial text-xl font-bold">
+              {language === 'hi' ? 'भुगतान सफल!' : 'পেমেন্ট সফল!'}
+            </h2>
+            <p className="text-sm text-emerald-200">
+              {language === 'hi'
+                ? 'Payment Successful! आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।'
+                : 'Payment Successful! Your story episodes have been permanently unlocked.'}
+            </p>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 text-left text-xs space-y-1.5 text-[#C9C2B8]">
+              {paymentSuccess.itemTitle && (
+                <div className="flex justify-between gap-3">
+                  <span>{t.checkout.itemLabel}</span>
+                  <span className="text-[#F5F2EB] font-medium text-right">{paymentSuccess.itemTitle}</span>
+                </div>
+              )}
+              {typeof paymentSuccess.amountInr === 'number' && (
+                <div className="flex justify-between gap-3">
+                  <span>{t.checkout.totalPayable}</span>
+                  <span className="font-mono-num text-emerald-300">₹{paymentSuccess.amountInr}</span>
+                </div>
+              )}
+              <div className="flex justify-between gap-3">
+                <span>{t.checkout.orderConfirmedLabel}</span>
+                <span className="font-mono-num text-emerald-300">{paymentSuccess.orderId}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const sid = paymentSuccess.storyId;
+                setPaymentSuccess(null);
+                if (sid) {
+                  navigateTo({ view: 'story', storyId: sid });
+                } else {
+                  navigateTo({ view: 'library', initialTab: 'my_stories' });
+                }
+              }}
+              className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#059669] via-[#10B981] to-[#047857] hover:brightness-110 text-white font-semibold text-sm transition-all cursor-pointer"
+            >
+              {language === 'hi' ? 'कहानी पर वापस जाएं' : 'Return to Story'}
+            </button>
+            <p className="text-[11px] text-[#A69E95]">
+              {language === 'hi'
+                ? 'आपको अपनी कहानी पर स्वतः वापस ले जाया जाएगा...'
+                : 'Returning to your story automatically...'}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* PWA / Web App Install Top Notification Bar */}
       {showInstallBanner && (
@@ -2447,7 +2527,7 @@ export default function App() {
           setCheckoutTarget((prev) => ({ ...prev, open: false }));
           navigateTo({ view: 'library', initialTab: 'account' });
         }}
-        onOrderUpdated={({ user: updatedUser, orders: updatedOrders }) => {
+        onOrderUpdated={({ user: updatedUser, orders: updatedOrders, unlockedStory, orderId }) => {
           if (updatedUser) setUser(updatedUser);
           setOrders(updatedOrders);
           if (updatedUser && authToken) {

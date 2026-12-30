@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CreditCard, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import {
   buildPendingCheckoutRecord,
@@ -99,6 +99,7 @@ interface CheckoutModalProps {
     user?: UserProfile;
     orders: OrderRecord[];
     unlockedStory?: StoryItem;
+    orderId?: string;
   }) => void;
 }
 
@@ -135,6 +136,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   }, [isOpen, story?.id, itemType]);
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (checkoutState !== 'successful') return;
+    const timer = setTimeout(() => {
+      onCloseRef.current();
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [checkoutState]);
+
   // NOTE: Do NOT return early before all hooks run.
   // An early `if (!isOpen) return null` above the hooks below changes the hook
   // count between the closed and open states, which triggers React error #310
@@ -163,6 +177,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         storyId: story?.id,
         paymentMethod,
         language,
+        returnPath:
+          typeof window !== 'undefined'
+            ? `${window.location.pathname}${window.location.search}`
+            : undefined,
       }),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -250,6 +268,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         user: verifyData.user,
         orders: verifyData.orders || [],
         unlockedStory: story,
+        orderId: verifyData.order?.orderId || activeOrder?.orderId,
       });
       return 'verified';
     }
@@ -479,6 +498,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           user: data.user,
           orders: data.orders || [],
           unlockedStory: story,
+          orderId: data.order?.orderId,
         });
       } else {
         setCheckoutState('failed');
@@ -761,26 +781,40 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* STATE 4: PAYMENT SUCCESSFUL (ORDER CONFIRMATION) */}
               {checkoutState === 'successful' && (
                 <div className="space-y-4 text-center py-3">
-                  <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-red-500/20 to-transparent border border-red-500/30 text-[#EF4444]">
+                  <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500/20 to-transparent border border-emerald-500/30 text-emerald-300">
                     <CheckCircle2 className="h-6 w-6" />
                   </div>
                   <div className="space-y-1">
                     <h3 className="font-editorial text-xl font-bold text-[#F5F2EB]">
                       {t.checkout.stateSuccess}
                     </h3>
+                    <p className="text-sm text-emerald-200">
+                      Payment Successful! Your story episodes have been permanently unlocked.
+                    </p>
                     {activeOrder && (
-                      <p className="font-mono-num text-xs text-red-400">
-                        {t.checkout.orderConfirmedLabel}: {activeOrder.orderId} · ₹{activeOrder.amountInr}
-                      </p>
+                      <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 text-left text-xs space-y-1 text-[#C9C2B8] mt-2">
+                        <div className="flex justify-between gap-3">
+                          <span>{t.checkout.itemLabel}</span>
+                          <span className="text-[#F5F2EB] font-medium text-right">{itemTitle}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span>{t.checkout.orderConfirmedLabel}</span>
+                          <span className="font-mono-num text-emerald-300">{activeOrder.orderId}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span>{t.checkout.totalPayable}</span>
+                          <span className="font-mono-num text-emerald-300">₹{activeOrder.amountInr}</span>
+                        </div>
+                      </div>
                     )}
                   </div>
 
                   <button
                     type="button"
                     onClick={onClose}
-                    className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#B91C1C] hover:brightness-110 text-white font-semibold text-sm transition-all shadow-lg shadow-red-950/30 cursor-pointer"
+                    className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#059669] via-[#10B981] to-[#047857] hover:brightness-110 text-white font-semibold text-sm transition-all shadow-lg shadow-emerald-950/30 cursor-pointer"
                   >
-                    {t.checkout.closeAndListen}
+                    Return to Story
                   </button>
                 </div>
               )}

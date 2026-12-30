@@ -130,3 +130,35 @@ export function isFinalVerifyFailure(status: number, reason?: string): boolean {
   }
   return false;
 }
+
+export function isSafeReturnPath(path: unknown): boolean {
+  if (typeof path !== 'string' || path.length === 0) return false;
+  if (!path.startsWith('/') || path.startsWith('//')) return false;
+  if (path.includes('://') || path.includes('\\')) return false;
+  if (/[<>"'`]/.test(path)) return false;
+  const pathname = path.split('?')[0];
+  const allowed = [
+    '/',
+    '/story/',
+    '/series/',
+    '/video/',
+    '/episode/',
+    '/library',
+    '/account',
+    '/audio-series',
+    '/videos',
+    '/premium',
+    '/free-stories',
+    '/stories',
+    '/affiliate',
+    '/admin',
+  ];
+  return allowed.some((prefix) => {
+    if (prefix === '/') return pathname === '/';
+    return pathname === prefix || pathname.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`);
+  });
+}
+
+export function sanitizeReturnPath(path: unknown, fallback = '/'): string {
+  return isSafeReturnPath(path) ? String(path) : fallback;
+}

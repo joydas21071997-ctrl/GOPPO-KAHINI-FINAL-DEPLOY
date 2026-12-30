@@ -8,6 +8,8 @@ import {
   readPendingCheckout,
   savePendingCheckout,
   shouldUseSelfRedirect,
+  isSafeReturnPath,
+  sanitizeReturnPath,
 } from '../src/utils/pendingCheckout';
 
 describe('pending checkout storage', () => {
@@ -76,5 +78,26 @@ describe('cashfree redirect target', () => {
 
   test('standalone detection is safe without window', () => {
     expect(isStandaloneDisplayMode()).toBe(false);
+  });
+});
+describe('safe return path validation', () => {
+  test('accepts internal story paths', () => {
+    expect(isSafeReturnPath('/series/story_1')).toBe(true);
+    expect(isSafeReturnPath('/story/story_1?cf_order_id=GK-1')).toBe(true);
+    expect(isSafeReturnPath('/library')).toBe(true);
+    expect(isSafeReturnPath('/')).toBe(true);
+  });
+
+  test('rejects open redirect attempts', () => {
+    expect(isSafeReturnPath('https://evil.example')).toBe(false);
+    expect(isSafeReturnPath('//evil.example')).toBe(false);
+    expect(isSafeReturnPath('/\evil')).toBe(false);
+    expect(isSafeReturnPath('/random-page')).toBe(false);
+    expect(isSafeReturnPath('javascript:alert(1)')).toBe(false);
+  });
+
+  test('sanitizeReturnPath falls back', () => {
+    expect(sanitizeReturnPath('https://evil.example', '/library')).toBe('/library');
+    expect(sanitizeReturnPath('/series/story_1', '/library')).toBe('/series/story_1');
   });
 });
