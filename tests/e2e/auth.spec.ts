@@ -66,6 +66,11 @@ test.describe('C. Authentication', () => {
     await expect(page.locator('header').getByText(name).first()).toBeVisible();
     await expect(page.locator('main h1')).toHaveText('আমার লাইব্রেরি, ক্রয় ও প্রোফাইল');
 
+    // Session persists across a full page reload.
+    await page.reload();
+    await expect(page.locator('header').getByText(name).first()).toBeVisible();
+    await expect(page.locator('main h1')).toHaveText('আমার লাইব্রেরি, ক্রয় ও প্রোফাইল');
+
     await logout(page);
     expect(consoleErrors).toEqual([]);
   });

@@ -1,0 +1,64 @@
+name: Playwright E2E
+
+on:
+  push:
+    branches:
+      - main
+      - test/playwright-e2e
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playwright-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Playwright Chromium E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify No Secrets Are Tracked
+        run: |
+          if git ls-files | grep -E '(\.env($|\.)|service[-_]?account.*\.json$|firebase-adminsdk-.*\.json$|\.goppo-data/|\.(pem|key)$)' | grep -v '^\.env\.example$'; then
+            echo "Sensitive file tracked in git repository!" >&2
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium and System Dependencies
+        run: bun x playwright install --with-deps chromium
+
+      - name: TypeScript and Lint Checks
+        run: bun run lint
+
+      - name: Run Isolated Playwright E2E Tests
+        run: bun run test:e2e
+
+      - name: Upload Playwright Report and Traces on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
+          retention-days: 7

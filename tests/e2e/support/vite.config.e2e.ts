@@ -30,6 +30,22 @@ function firebaseConfigOverride(): Plugin {
   };
 }
 
+/**
+ * Remove production analytics tags from the E2E HTML so the isolated test
+ * build never references production tracking configuration.
+ */
+function stripProductionAnalytics(): Plugin {
+  return {
+    name: 'e2e-strip-production-analytics',
+    enforce: 'pre',
+    transformIndexHtml(html) {
+      return html
+        .replace(/\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=[^"]+"><\/script>/g, '')
+        .replace(/\s*<script>\s*window\.dataLayer[\s\S]*?<\/script>/g, '');
+    },
+  };
+}
+
 export default defineConfig(async (env) => {
   const base =
     typeof baseConfigFactory === 'function' ? await baseConfigFactory(env) : baseConfigFactory;
@@ -38,7 +54,7 @@ export default defineConfig(async (env) => {
     root: projectRoot,
     // Do not load project .env files into the E2E browser build.
     envDir: false as const,
-    plugins: [firebaseConfigOverride(), ...(base.plugins ?? [])],
+    plugins: [firebaseConfigOverride(), stripProductionAnalytics(), ...(base.plugins ?? [])],
     build: {
       ...(base.build ?? {}),
       outDir: path.resolve(supportDir, '../.dist'),
