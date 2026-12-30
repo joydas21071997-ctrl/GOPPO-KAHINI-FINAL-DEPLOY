@@ -115,6 +115,18 @@ interface PersistedState {
   adSettings?: AdSettings;
   adDraftSettings?: AdSettings;
   fcmTokensByUser?: Record<string, StoredFcmTokenRecord[]>;
+  // Affiliate system state
+  affiliateApplications?: Record<string, import('./server/affiliateTypes.ts').AffiliateApplication>;
+  affiliates?: Record<string, import('./server/affiliateTypes.ts').Affiliate>;
+  affiliateLinks?: Record<string, import('./server/affiliateTypes.ts').AffiliateLink>;
+  affiliateClicks?: import('./server/affiliateTypes.ts').AffiliateClick[];
+  affiliateAttributions?: Record<string, import('./server/affiliateTypes.ts').AffiliateAttribution>;
+  affiliateCommissions?: Record<string, import('./server/affiliateTypes.ts').AffiliateCommission>;
+  affiliateWithdrawals?: Record<string, import('./server/affiliateTypes.ts').AffiliateWithdrawal>;
+  affiliateSettings?: import('./server/affiliateTypes.ts').AffiliateSettings;
+  affiliateShortCodeIndex?: Record<string, string>; // shortCode -> linkId
+  affiliateAttributionByCustomer?: Record<string, string>; // customerId -> affiliateId
+  affiliatePaymentDetails?: Record<string, import('./server/affiliateTypes.ts').AffiliatePaymentDetails>; // affiliateId -> payment details
 }
 
 export interface GoppoAppOptions {
@@ -280,6 +292,23 @@ function createDefaultState(): PersistedState {
     adSettings: createDefaultAdSettings('published'),
     adDraftSettings: createDefaultAdSettings('draft'),
     fcmTokensByUser: {},
+    affiliateApplications: {},
+    affiliates: {},
+    affiliateLinks: {},
+    affiliateClicks: [],
+    affiliateAttributions: {},
+    affiliateCommissions: {},
+    affiliateWithdrawals: {},
+    affiliateSettings: {
+      commissionRate: 15,
+      minimumWithdrawalAmount: null,
+      commissionClearanceDays: null,
+      attributionStorageStrategy: 'server_session',
+      selfReferralPrevention: true,
+    },
+    affiliateShortCodeIndex: {},
+    affiliateAttributionByCustomer: {},
+    affiliatePaymentDetails: {},
   };
 }
 
@@ -380,6 +409,24 @@ function loadState(): { state: PersistedState; loadedFromDisk: boolean } {
           parsed.fcmTokensByUser && typeof parsed.fcmTokensByUser === 'object'
             ? parsed.fcmTokensByUser
             : {};
+        // Affiliate state initialization
+        parsed.affiliateApplications = parsed.affiliateApplications || {};
+        parsed.affiliates = parsed.affiliates || {};
+        parsed.affiliateLinks = parsed.affiliateLinks || {};
+        parsed.affiliateClicks = Array.isArray(parsed.affiliateClicks) ? parsed.affiliateClicks : [];
+        parsed.affiliateAttributions = parsed.affiliateAttributions || {};
+        parsed.affiliateCommissions = parsed.affiliateCommissions || {};
+        parsed.affiliateWithdrawals = parsed.affiliateWithdrawals || {};
+        parsed.affiliateSettings = parsed.affiliateSettings || {
+          commissionRate: 15,
+          minimumWithdrawalAmount: null,
+          commissionClearanceDays: null,
+          attributionStorageStrategy: 'server_session' as const,
+          selfReferralPrevention: true,
+        };
+        parsed.affiliateShortCodeIndex = parsed.affiliateShortCodeIndex || {};
+        parsed.affiliateAttributionByCustomer = parsed.affiliateAttributionByCustomer || {};
+        parsed.affiliatePaymentDetails = parsed.affiliatePaymentDetails || {};
         return { state: parsed, loadedFromDisk: true };
       }
     }
@@ -394,6 +441,8 @@ function loadState(): { state: PersistedState; loadedFromDisk: boolean } {
 }
 
 const { state, loadedFromDisk } = loadState();
+
+// Affiliate state: loaded from disk initially, Firestore overrides in startServer()
 const audioBufferCache = new Map<string, Buffer>();
 
 function loadMediaManifest(): Record<string, MediaManifestEntry> {
@@ -1571,11 +1620,11 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   });
 
-  function grantVerifiedOrderEntitlement(
+  async function grantVerifiedOrderEntitlement(
     order: OrderRecord,
     user: UserProfile,
     opts: { isSandbox: boolean; gatewayPaymentId?: string },
-  ): void {
+  ): Promise<void> {
     order.status = 'VERIFIED';
     order.failureReason = undefined;
     order.isSandboxVerification = opts.isSandbox;
@@ -1604,6 +1653,113 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       };
       user.storyEntitlements[order.storyId] = updatedEnt;
       ensureUserEntitlements(user);
+
+      // Affiliate commission creation (server-side only, transactional in Firestore)
+      // Only create commission on first eligible Story Ticket purchase by a referred customer
+      const customerId = user.firebaseUid || user.id;
+      const attribution = state.affiliateAttributionByCustomer?.[customerId];
+      if (attribution) {
+        const affiliate = state.affiliates?.[attribution];
+        const aff = affiliate || Object.values(state.affiliates || {}).find(
+          (a) => a.affiliateId === attribution,
+        );
+
+        if (aff && aff.status === 'active') {
+          const selfReferral = aff.userId === user.id || aff.firebaseUid === customerId;
+          const selfReferralPrevented = state.affiliateSettings?.selfReferralPrevention !== false;
+
+          if (!selfReferral || !selfReferralPrevented) {
+            const existingCommissions = Object.values(state.affiliateCommissions || {}).filter(
+              (c) => c.customerId === customerId,
+            );
+
+            if (existingCommissions.length === 0) {
+              // Authoritative ticket price from order (server-verified)
+              const ticketPrice = order.amountInr;
+              const commissionRate = aff.commissionRate || state.affiliateSettings?.commissionRate || 15;
+              const commissionAmount = Math.round((ticketPrice * commissionRate) / 100 * 100) / 100;
+              const now = new Date().toISOString();
+              // Deterministic id => webhook retries are idempotent
+              const safeOrderId = String(order.orderId).replace(/[^a-zA-Z0-9_-]/g, '_');
+              const commissionId = `affcomm_${safeOrderId}`;
+              const commission: import('./server/affiliateTypes.ts').AffiliateCommission = {
+                id: commissionId,
+                affiliateId: aff.affiliateId,
+                customerId,
+                orderId: order.orderId,
+                storyId: order.storyId,
+                ticketPrice,
+                commissionRate,
+                commissionAmount,
+                currency: 'INR',
+                paymentVerified: true,
+                paymentVerifiedAt: order.verifiedAt || now,
+                status: 'pending',
+                refundStatus: 'none',
+                statusHistory: [
+                  {
+                    status: 'pending',
+                    at: now,
+                    by: 'system (verified payment)',
+                    note: 'Commission created after verified eligible payment',
+                  },
+                ],
+                createdAt: now,
+                updatedAt: now,
+              };
+
+              const link = Object.values(state.affiliateLinks || {}).find(
+                (l) => l.affiliateId === aff.affiliateId && l.storyId === order.storyId,
+              );
+
+              let persistOk = true;
+              let createdInTx = true;
+              try {
+                const fx = await import('./server/affiliateFirestore.ts');
+                const txResult = await fx.createCommissionTx({
+                  commissionId,
+                  commission,
+                  affiliateId: aff.affiliateId,
+                  customerId,
+                  commissionAmount,
+                  linkId: link?.id,
+                });
+                if (txResult.ok) {
+                  createdInTx = txResult.created;
+                } else if (fx.isProductionRuntime()) {
+                  persistOk = false;
+                  console.error('[Affiliate] Commission transaction failed in production:', txResult.reason);
+                }
+              } catch (err) {
+                const fxProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+                if (fxProd) {
+                  persistOk = false;
+                  console.error('[Affiliate] Commission persistence error:', err);
+                }
+              }
+
+              if (!persistOk) {
+                throw new Error('COMMISSION_PERSISTENCE_FAILED');
+              }
+
+              // Update in-memory cache only if the transaction created (or dev fallback)
+              if (createdInTx) {
+                state.affiliateCommissions = state.affiliateCommissions || {};
+                state.affiliateCommissions[commissionId] = commission;
+                aff.totalSales += 1;
+                aff.totalCommissionEarned += commissionAmount;
+                aff.totalCommissionPending += commissionAmount;
+                aff.updatedAt = now;
+                if (link) {
+                  link.conversions += 1;
+                  link.updatedAt = now;
+                }
+                saveState();
+              }
+            }
+          }
+        }
+      }
     } else if (order.itemType === 'npass_monthly') {
       const now = new Date();
       const renews = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
@@ -1792,10 +1948,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           return;
         }
 
-        grantVerifiedOrderEntitlement(order, user, {
-          isSandbox: false,
-          gatewayPaymentId: cfPaymentId,
-        });
+        try {
+          await grantVerifiedOrderEntitlement(order, user, {
+            isSandbox: false,
+            gatewayPaymentId: cfPaymentId,
+          });
+        } catch {
+          res.status(500).json({ verified: false, reason: 'COMMISSION_PERSISTENCE_FAILED', error: 'Payment verified but commission could not be saved. Please retry.' });
+          return;
+        }
         res.json({
           verified: true,
           order,
@@ -1897,10 +2058,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    grantVerifiedOrderEntitlement(order, user, {
-      isSandbox: false,
-      gatewayPaymentId,
-    });
+    try {
+      await grantVerifiedOrderEntitlement(order, user, {
+        isSandbox: false,
+        gatewayPaymentId,
+      });
+    } catch {
+      res.status(500).json({ verified: false, reason: 'COMMISSION_PERSISTENCE_FAILED', error: 'Payment verified but commission could not be saved. Please retry.' });
+      return;
+    }
     res.json({
       verified: true,
       order,
@@ -1981,6 +2147,73 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           eventType.includes('FAILED') ||
           eventType.includes('USER_DROPPED');
 
+        // Handle refund events (idempotent transaction)
+        if (eventType.includes('REFUND') || paymentStatus === 'REFUND' || paymentStatus === 'REFUNDED') {
+          try {
+            const fx = await import('./server/affiliateFirestore.ts');
+            const txResult = await fx.reverseCommissionTx({
+              orderId,
+              reversedBy: 'system (refund)',
+              reason: 'Payment refunded',
+            });
+            if (!txResult.ok && fx.isProductionRuntime()) {
+              res.status(500).json({ error: 'Refund reversal failed; webhook will retry.', reason: 'REFUND_REVERSAL_FAILED' });
+              return;
+            }
+            const prodRuntime =
+              process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+            const shouldApplyRefund =
+              (txResult.ok && txResult.reversed) ||
+              (!prodRuntime && !txResult.ok && txResult.reason === 'FIRESTORE_UNAVAILABLE');
+            if (shouldApplyRefund) {
+              const commission = Object.values(state.affiliateCommissions || {}).find(
+                (c) => c.orderId === orderId,
+              );
+              if (commission && commission.status !== 'reversed') {
+                const previousStatus = commission.status;
+                const nowIso = new Date().toISOString();
+                const amount = Number(commission.commissionAmount || 0);
+                commission.status = 'reversed';
+                commission.refundStatus = 'reversed';
+                commission.reversedAt = nowIso;
+                commission.reversedBy = 'system (refund)';
+                commission.reversalReason = 'Payment refunded';
+                commission.updatedAt = nowIso;
+                if (!Array.isArray(commission.statusHistory)) commission.statusHistory = [];
+                commission.statusHistory.push({
+                  status: 'reversed',
+                  at: nowIso,
+                  by: 'system (refund)',
+                  note: 'Payment refunded',
+                });
+                const aff =
+                  (commission.affiliateId && state.affiliates?.[commission.affiliateId]) ||
+                  Object.values(state.affiliates || {}).find(
+                    (a) => a.affiliateId === commission.affiliateId,
+                  );
+                if (aff) {
+                  aff.totalCommissionEarned = Math.max(0, Number(aff.totalCommissionEarned || 0) - amount);
+                  if (previousStatus === 'pending') {
+                    aff.totalCommissionPending = Math.max(0, Number(aff.totalCommissionPending || 0) - amount);
+                  } else if (previousStatus === 'available') {
+                    aff.totalCommissionAvailable = Math.max(0, Number(aff.totalCommissionAvailable || 0) - amount);
+                  }
+                  aff.updatedAt = nowIso;
+                }
+                saveState();
+              }
+            }
+          } catch (err) {
+            const fxProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+            if (fxProd) {
+              res.status(500).json({ error: 'Refund reversal failed; webhook will retry.', reason: 'REFUND_REVERSAL_FAILED' });
+              return;
+            }
+          }
+          res.json({ ok: true, refunded: true, orderId: order.orderId });
+          return;
+        }
+
         if (isFailureEvent) {
           if (order.status === 'PENDING') {
             order.status = 'FAILED';
@@ -2021,10 +2254,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           return;
         }
 
-        grantVerifiedOrderEntitlement(order, ownerUser, {
-          isSandbox: false,
-          gatewayPaymentId: cfPayId || undefined,
-        });
+        try {
+          await grantVerifiedOrderEntitlement(order, ownerUser, {
+            isSandbox: false,
+            gatewayPaymentId: cfPayId || undefined,
+          });
+        } catch {
+          res.status(500).json({ error: 'Commission persistence failed; webhook will be retried.', reason: 'COMMISSION_PERSISTENCE_FAILED' });
+          return;
+        }
         res.json({ ok: true, verified: true, orderId: order.orderId });
         return;
       }
@@ -2080,15 +2318,1730 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         return;
       }
 
-      grantVerifiedOrderEntitlement(order, ownerUser, {
-        isSandbox: false,
-        gatewayPaymentId: gatewayPaymentId || undefined,
-      });
+      try {
+        await grantVerifiedOrderEntitlement(order, ownerUser, {
+          isSandbox: false,
+          gatewayPaymentId: gatewayPaymentId || undefined,
+        });
+      } catch {
+        res.status(500).json({ error: 'Commission persistence failed; webhook will be retried.', reason: 'COMMISSION_PERSISTENCE_FAILED' });
+        return;
+      }
       res.json({ ok: true, verified: true, orderId: order.orderId });
     } catch {
       res.status(500).json({ error: 'Webhook processing error.' });
     }
   };
+
+  // ---------------------------------------------------------------------------
+  // AFFILIATE SYSTEM API ENDPOINTS
+  // ---------------------------------------------------------------------------
+
+  // Helper: generate cryptographically secure short code
+  const generateShortCode = (): string => {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const bytes = crypto.randomBytes(6);
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars[bytes[i] % chars.length];
+    }
+    return code;
+  };
+
+  // Helper: check if user is an active affiliate
+  const getActiveAffiliate = (user: UserProfile): import('./server/affiliateTypes.ts').Affiliate | null => {
+    if (!state.affiliates) return null;
+    const aff = Object.values(state.affiliates).find(
+      (a) => a.userId === user.id || a.firebaseUid === (user.firebaseUid || user.id),
+    );
+    if (!aff || aff.status !== 'active') return null;
+    return aff;
+  };
+
+  // Helper: check if user is admin
+  const isAdminUser = (user: UserProfile | null): boolean => {
+    return user?.role === 'admin';
+  };
+
+  // Helper: mask sensitive string (show first 2 and last 2 chars)
+  const maskSensitive = (value: string): string => {
+    if (!value || value.length <= 4) return '****';
+    return value.slice(0, 2) + '****' + value.slice(-2);
+  };
+
+  // Helper: mask bank account number (show last 4 digits)
+  const maskBankAccount = (value: string): string => {
+    if (!value || value.length <= 4) return '****';
+    return 'XXXX-XXXX-' + value.slice(-4);
+  };
+
+  const isProdRuntime = (): boolean =>
+    process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+
+  // Commission lifecycle: pending -> available (admin manual or configured clearance rule)
+  // or pending/available -> reversed on refund. Default is manual only (no invented wait period).
+  const applyCommissionClearedToState = (
+    commissionId: string,
+    clearedAt: string,
+    clearedBy: string,
+    note?: string,
+  ): boolean => {
+    const local = state.affiliateCommissions?.[commissionId];
+    if (!local || local.status !== 'pending') return false;
+    const amount = Number(local.commissionAmount || 0);
+    local.status = 'available';
+    local.availableAt = clearedAt;
+    local.updatedAt = clearedAt;
+    if (!Array.isArray(local.statusHistory)) local.statusHistory = [];
+    local.statusHistory.push({
+      status: 'available',
+      at: clearedAt,
+      by: clearedBy,
+      ...(note ? { note } : {}),
+    });
+    const aff =
+      (local.affiliateId && state.affiliates?.[local.affiliateId]) ||
+      Object.values(state.affiliates || {}).find((a) => a.affiliateId === local.affiliateId);
+    if (aff) {
+      aff.totalCommissionPending = Math.max(0, Number(aff.totalCommissionPending || 0) - amount);
+      aff.totalCommissionAvailable = Number(aff.totalCommissionAvailable || 0) + amount;
+      aff.updatedAt = clearedAt;
+    }
+    saveState();
+    return true;
+  };
+
+  const clearCommissionInMemory = (
+    commissionId: string,
+    clearedBy: string,
+    manual: boolean,
+  ): { ok: boolean; status?: number; error?: string; commission?: any } => {
+    const commission = state.affiliateCommissions?.[commissionId];
+    if (!commission) return { ok: false, status: 404, error: 'Commission not found.' };
+    if (commission.status !== 'pending') {
+      return { ok: false, status: 409, error: `Commission is already ${commission.status}.` };
+    }
+    if (commission.reversedAt || commission.refundStatus === 'reversed') {
+      return { ok: false, status: 409, error: 'Commission is reversed and cannot be cleared.' };
+    }
+    if (!manual) {
+      const days = Number(state.affiliateSettings?.commissionClearanceDays || 0);
+      if (!Number.isFinite(days) || days <= 0) {
+        return { ok: false, status: 409, error: 'Automatic commission clearance is not configured.' };
+      }
+      const baseMs = Date.parse(commission.paymentVerifiedAt || commission.createdAt || '');
+      if (!Number.isFinite(baseMs) || Date.now() < baseMs + days * 24 * 60 * 60 * 1000) {
+        return { ok: false, status: 409, error: 'Commission is not yet eligible for clearance.' };
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const note = manual
+      ? 'Manual admin clearance'
+      : `Auto clearance after ${state.affiliateSettings?.commissionClearanceDays} day(s)`;
+    applyCommissionClearedToState(commissionId, nowIso, clearedBy, note);
+    return { ok: true, commission: state.affiliateCommissions?.[commissionId] };
+  };
+
+  const processDueCommissionClearance = async (): Promise<{
+    ok: boolean;
+    cleared: number;
+    reason?: string;
+  }> => {
+    // Read authoritative settings from Firestore in production before applying the rule.
+    try {
+      const fxSettingsMod = await import('./server/affiliateFirestore.ts');
+      const fsSettings = await fxSettingsMod.getAffiliateSettingsFromFirestore();
+      if (fsSettings.ok && fsSettings.settings) {
+        state.affiliateSettings = {
+          ...(state.affiliateSettings || {}),
+          ...fsSettings.settings,
+        } as any;
+      } else if (!fsSettings.ok && isProdRuntime()) {
+        return { ok: false, cleared: 0, reason: fsSettings.reason || 'SETTINGS_UNAVAILABLE' };
+      }
+    } catch {
+      if (isProdRuntime()) return { ok: false, cleared: 0, reason: 'SETTINGS_UNAVAILABLE' };
+    }
+
+    const daysRaw = state.affiliateSettings?.commissionClearanceDays;
+    const days = typeof daysRaw === 'number' ? daysRaw : null;
+    if (days === null || !Number.isFinite(days) || days <= 0) {
+      return { ok: true, cleared: 0 };
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      const fx = await import('./server/affiliateFirestore.ts');
+      const res = await fx.processDueCommissions(days, nowIso);
+      if (res.ok) {
+        for (const item of res.cleared) {
+          applyCommissionClearedToState(
+            item.id,
+            nowIso,
+            'system (clearance rule)',
+            `Auto clearance after ${days} day(s)`,
+          );
+        }
+        return { ok: true, cleared: res.cleared.length };
+      }
+      if (isProdRuntime()) return { ok: false, cleared: 0, reason: res.reason || 'CLEARANCE_FAILED' };
+    } catch (err) {
+      if (isProdRuntime()) {
+        return { ok: false, cleared: 0, reason: 'CLEARANCE_FAILED' };
+      }
+    }
+    // Dev/test fallback when Firestore is unavailable.
+    let cleared = 0;
+    const nowMs = Date.parse(nowIso);
+    for (const c of Object.values(state.affiliateCommissions || {})) {
+      if (!c || c.status !== 'pending') continue;
+      if (c.reversedAt || c.refundStatus === 'reversed') continue;
+      const baseMs = Date.parse(c.paymentVerifiedAt || c.createdAt || '');
+      if (!Number.isFinite(baseMs) || nowMs < baseMs + days * 24 * 60 * 60 * 1000) continue;
+      if (
+        applyCommissionClearedToState(
+          c.id,
+          nowIso,
+          'system (clearance rule)',
+          `Auto clearance after ${days} day(s)`,
+        )
+      ) {
+        cleared += 1;
+      }
+    }
+    return { ok: true, cleared };
+  };
+
+  // Helper: encrypt sensitive payment field at rest (AES-256-GCM)
+  const encryptField = (value: string): string => {
+    if (!value) return '';
+    const key = process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || 'dev-fallback-key-change-in-production-32b';
+    const keyBuf = crypto.createHash('sha256').update(key).digest();
+    const iv = crypto.randomBytes(12); // 96-bit IV for GCM
+    const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+    let encrypted = cipher.update(value, 'utf8', 'hex');
+    encrypted += cipher.final('hex');
+    const authTag = cipher.getAuthTag();
+    // Format: gcm:<iv>:<authTag>:<ciphertext>
+    return 'gcm:' + iv.toString('hex') + ':' + authTag.toString('hex') + ':' + encrypted;
+  };
+
+  // Helper: decrypt sensitive payment field at rest (supports GCM and legacy CBC)
+  const decryptField = (value: string): string => {
+    if (!value) return value;
+    const key = process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || 'dev-fallback-key-change-in-production-32b';
+    const keyBuf = crypto.createHash('sha256').update(key).digest();
+
+    // GCM format: gcm:<iv>:<authTag>:<ciphertext>
+    if (value.startsWith('gcm:')) {
+      try {
+        const parts = value.split(':');
+        if (parts.length !== 4) return value;
+        const iv = Buffer.from(parts[1], 'hex');
+        const authTag = Buffer.from(parts[2], 'hex');
+        const encrypted = parts[3];
+        const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
+        decipher.setAuthTag(authTag);
+        let decrypted = decipher.update(encrypted, 'hex', 'utf8');
+        decrypted += decipher.final('utf8');
+        return decrypted;
+      } catch {
+        // Tampered or invalid ciphertext
+        return '';
+      }
+    }
+
+    // Legacy CBC format: <iv>:<ciphertext>
+    if (value.includes(':') && !value.startsWith('gcm:')) {
+      try {
+        const parts = value.split(':');
+        if (parts.length !== 2) return value;
+        const iv = Buffer.from(parts[0], 'hex');
+        const encrypted = parts[1];
+        const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuf, iv);
+        let decrypted = decipher.update(encrypted, 'hex', 'utf8');
+        decrypted += decipher.final('utf8');
+        return decrypted;
+      } catch {
+        return value;
+      }
+    }
+
+    return value;
+  };
+
+  const maskStoredPaymentDetails = (details: any) => {
+    const decryptedUpi = details.upiId ? decryptField(details.upiId) : undefined;
+    const decryptedAccount = details.bankDetails?.accountNumber
+      ? decryptField(details.bankDetails.accountNumber)
+      : undefined;
+    const decryptedIfsc = details.bankDetails?.ifscCode
+      ? decryptField(details.bankDetails.ifscCode)
+      : undefined;
+    return {
+      ...details,
+      upiId: decryptedUpi ? maskSensitive(decryptedUpi) : undefined,
+      bankDetails: details.bankDetails
+        ? {
+            accountHolderName: details.bankDetails.accountHolderName,
+            accountNumber: decryptedAccount ? maskBankAccount(decryptedAccount) : undefined,
+            ifscCode: decryptedIfsc,
+            bankName: details.bankDetails.bankName,
+          }
+        : undefined,
+    };
+  };
+
+  const clearPaymentDetailsScopeForAffiliate = async (
+    affiliateId: string,
+    rawScope: unknown,
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    cleared?: 'upi' | 'bank' | 'all';
+    paymentDetails?: any;
+    error?: string;
+  }> => {
+    let scope: 'upi' | 'bank' | 'all';
+    if (rawScope === undefined || rawScope === null || rawScope === '') {
+      scope = 'all';
+    } else if (rawScope === 'upi' || rawScope === 'bank' || rawScope === 'all') {
+      scope = rawScope;
+    } else {
+      return { ok: false, status: 400, error: 'Invalid clear scope. Use upi, bank, or all.' };
+    }
+
+    const existing = state.affiliatePaymentDetails?.[affiliateId];
+    if (!existing) {
+      return { ok: true, status: 200, cleared: scope, paymentDetails: null };
+    }
+
+    const now = new Date().toISOString();
+    let next: any = existing;
+    if (scope === 'all') {
+      next = null;
+    } else if (scope === 'upi') {
+      const bankDetails =
+        existing.bankDetails && existing.bankDetails.accountNumber
+          ? existing.bankDetails
+          : undefined;
+      next = bankDetails
+        ? {
+            ...existing,
+            upiId: undefined,
+            bankDetails,
+            payoutMethod: 'bank_transfer',
+            updatedAt: now,
+          }
+        : null;
+    } else {
+      const upiId = existing.upiId;
+      next = upiId
+        ? {
+            ...existing,
+            upiId,
+            bankDetails: undefined,
+            payoutMethod: 'upi',
+            updatedAt: now,
+          }
+        : null;
+    }
+
+    // Validate the resulting state before saving.
+    if (next) {
+      const hasUpi = Boolean(next.upiId);
+      const hasBank = Boolean(next.bankDetails?.accountNumber);
+      if (!hasUpi && !hasBank) {
+        next = null;
+      } else {
+        if (next.payoutMethod === 'upi' && !hasUpi) next.payoutMethod = 'bank_transfer';
+        if (next.payoutMethod === 'bank_transfer' && !hasBank) next.payoutMethod = 'upi';
+        if (next.payoutMethod !== 'upi' && next.payoutMethod !== 'bank_transfer') {
+          return { ok: false, status: 400, error: 'Payment details are incomplete.' };
+        }
+      }
+    }
+
+    // Persist to Firestore first (authoritative in production).
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const persisted = next
+        ? await m.saveAffiliateDoc('affiliatePaymentDetails', affiliateId, next)
+        : await m.deleteAffiliateDoc('affiliatePaymentDetails', affiliateId);
+      if (!persisted && isProdRuntime()) {
+        return { ok: false, status: 500, error: 'Failed to persist payment details to database.' };
+      }
+    } catch {
+      if (isProdRuntime()) {
+        return { ok: false, status: 500, error: 'Failed to persist payment details to database.' };
+      }
+    }
+
+    state.affiliatePaymentDetails = state.affiliatePaymentDetails || {};
+    if (next) state.affiliatePaymentDetails[affiliateId] = next;
+    else delete state.affiliatePaymentDetails[affiliateId];
+    saveState();
+
+    return {
+      ok: true,
+      status: 200,
+      cleared: scope,
+      paymentDetails: next ? maskStoredPaymentDetails(next) : null,
+    };
+  };
+
+  // GET /api/affiliate/settings - public affiliate settings
+  app.get('/api/affiliate/settings', (_req: Request, res: Response) => {
+    const settings = state.affiliateSettings || {
+      commissionRate: 15,
+      minimumWithdrawalAmount: null,
+      commissionClearanceDays: null,
+      attributionStorageStrategy: 'server_session',
+      selfReferralPrevention: true,
+    };
+    res.json({
+      commissionRate: settings.commissionRate,
+      minimumWithdrawalAmount: settings.minimumWithdrawalAmount,
+      commissionClearanceDays: settings.commissionClearanceDays ?? null,
+      selfReferralPrevention: settings.selfReferralPrevention,
+    });
+  });
+
+  // POST /api/affiliate/apply - submit affiliate application
+  app.post('/api/affiliate/apply', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    // Check for existing application
+    const existingApp = Object.values(state.affiliateApplications || {}).find(
+      (app) => app.userId === user.id || app.firebaseUid === (user.firebaseUid || user.id),
+    );
+    if (existingApp) {
+      res.status(409).json({
+        error: 'Application already exists.',
+        application: existingApp,
+      });
+      return;
+    }
+
+    // Check if already an affiliate
+    const existingAffiliate = Object.values(state.affiliates || {}).find(
+      (a) => a.userId === user.id,
+    );
+    if (existingAffiliate) {
+      res.status(409).json({ error: 'Already an affiliate.', affiliate: existingAffiliate });
+      return;
+    }
+
+    const termsAccepted = Boolean(req.body?.termsAccepted);
+    if (!termsAccepted) {
+      res.status(400).json({ error: 'Terms must be accepted.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const appId = `affapp_${crypto.randomBytes(8).toString('hex')}`;
+    const application: import('./server/affiliateTypes.ts').AffiliateApplication = {
+      id: appId,
+      userId: user.id,
+      firebaseUid: user.firebaseUid || user.id,
+      displayName:
+        typeof req.body?.fullName === 'string' && req.body.fullName.trim()
+          ? req.body.fullName.trim()
+          : user.name,
+      email: user.email,
+      phone: typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined,
+      preferredLanguage: req.body?.preferredLanguage === 'hi' ? 'hi' : 'bn',
+      socialDetails:
+        typeof req.body?.socialDetails === 'string' ? req.body.socialDetails.trim() : undefined,
+      status: 'pending',
+      termsAccepted: true,
+      termsAcceptedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    state.affiliateApplications = state.affiliateApplications || {};
+    state.affiliateApplications[appId] = application;
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok = await m.saveAffiliateDoc('affiliateApplications', appId, application);
+      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist application to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist application to database.' });
+        return;
+      }
+    }
+
+    res.status(201).json({ ok: true, application });
+  });
+
+  // GET /api/affiliate/application - get current user's application status
+  app.get('/api/affiliate/application', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const application = Object.values(state.affiliateApplications || {}).find(
+      (app) => app.userId === user.id || app.firebaseUid === (user.firebaseUid || user.id),
+    );
+
+    const affiliate = Object.values(state.affiliates || {}).find(
+      (a) => a.userId === user.id,
+    );
+
+    res.json({
+      application: application || null,
+      affiliate: affiliate || null,
+      isAffiliate: Boolean(affiliate && affiliate.status === 'active'),
+    });
+  });
+
+  // POST /api/affiliate/profile - update non-financial profile fields
+  app.post('/api/affiliate/profile', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const fullName =
+      typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : affiliate.displayName;
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Full name is required.' });
+      return;
+    }
+
+    const rawMobile = typeof req.body?.mobile === 'string' ? req.body.mobile.replace(/\D/g, '') : '';
+    if (rawMobile && rawMobile.length < 10) {
+      res.status(400).json({ error: 'Valid mobile number is required.' });
+      return;
+    }
+    const preferredLanguage = req.body?.preferredLanguage === 'hi' ? 'hi' : 'bn';
+    const socialDetails =
+      typeof req.body?.socialDetails === 'string'
+        ? req.body.socialDetails.trim().slice(0, 500)
+        : affiliate.socialDetails || '';
+    const now = new Date().toISOString();
+
+    affiliate.displayName = fullName;
+    if (rawMobile) affiliate.phone = rawMobile.slice(-15);
+    affiliate.preferredLanguage = preferredLanguage;
+    affiliate.socialDetails = socialDetails;
+    affiliate.updatedAt = now;
+
+    const application = Object.values(state.affiliateApplications || {}).find(
+      (app) => app.id === affiliate.applicationId || app.userId === affiliate.userId,
+    );
+    if (application) {
+      application.displayName = fullName;
+      if (rawMobile) application.phone = rawMobile.slice(-15);
+      application.preferredLanguage = preferredLanguage;
+      application.socialDetails = socialDetails;
+      application.updatedAt = now;
+    }
+
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok1 = await m.saveAffiliateDoc('affiliates', affiliate.affiliateId, affiliate);
+      const ok2 = application
+        ? await m.saveAffiliateDoc('affiliateApplications', application.id, application)
+        : true;
+      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist profile to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist profile to database.' });
+        return;
+      }
+    }
+
+    res.json({ ok: true, affiliate, application: application || null });
+  });
+
+  // POST /api/affiliate/links - create a story-specific referral link
+  app.post('/api/affiliate/links', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const storyId = typeof req.body?.storyId === 'string' ? req.body.storyId.trim() : '';
+    if (!storyId) {
+      res.status(400).json({ error: 'Story ID is required.' });
+      return;
+    }
+
+    // Verify story exists and is published
+    const story = state.stories.find((s) => s.id === storyId && s.publicationStatus === 'published');
+    if (!story) {
+      res.status(404).json({ error: 'Published story not found.' });
+      return;
+    }
+
+    // Generate unique short code
+    let shortCode = '';
+    let attempts = 0;
+    while (attempts < 10) {
+      const candidate = generateShortCode();
+      if (!state.affiliateShortCodeIndex?.[candidate]) {
+        shortCode = candidate;
+        break;
+      }
+      attempts++;
+    }
+    if (!shortCode) {
+      res.status(500).json({ error: 'Unable to generate unique short code.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const linkId = `afflink_${crypto.randomBytes(8).toString('hex')}`;
+    const link: import('./server/affiliateTypes.ts').AffiliateLink = {
+      id: linkId,
+      affiliateId: affiliate.affiliateId,
+      storyId,
+      shortCode,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: user.id,
+      clicks: 0,
+      uniqueClicks: 0,
+      conversions: 0,
+    };
+
+    state.affiliateLinks = state.affiliateLinks || {};
+    state.affiliateLinks[linkId] = link;
+    state.affiliateShortCodeIndex = state.affiliateShortCodeIndex || {};
+    state.affiliateShortCodeIndex[shortCode] = linkId;
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok = await m.saveAffiliateDoc('affiliateLinks', linkId, link);
+      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist link to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist link to database.' });
+        return;
+      }
+    }
+
+    const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
+    const shortUrl = `${baseUrl}/r/${shortCode}`;
+
+    res.status(201).json({ ok: true, link, shortUrl });
+  });
+
+  // GET /api/affiliate/links - list affiliate's links
+  app.get('/api/affiliate/links', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const links = Object.values(state.affiliateLinks || {}).filter(
+      (l) => l.affiliateId === affiliate.affiliateId,
+    );
+
+    const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
+    const enrichedLinks = links.map((l) => ({
+      ...l,
+      shortUrl: `${baseUrl}/r/${l.shortCode}`,
+      storyTitle: state.stories.find((s) => s.id === l.storyId)?.title || l.storyId,
+    }));
+
+    res.json({ links: enrichedLinks });
+  });
+
+  // GET /r/:shortCode - referral redirect endpoint
+  app.get('/r/:shortCode', async (req: Request, res: Response) => {
+    const shortCode = req.params.shortCode?.trim();
+    if (!shortCode) {
+      res.status(404).json({ error: 'Invalid referral link.' });
+      return;
+    }
+
+    const linkId = state.affiliateShortCodeIndex?.[shortCode];
+    if (!linkId) {
+      res.status(404).json({ error: 'Referral link not found.' });
+      return;
+    }
+
+    const link = state.affiliateLinks?.[linkId];
+    if (!link || link.status !== 'active') {
+      res.status(404).json({ error: 'Referral link is inactive.' });
+      return;
+    }
+
+    const affiliate = state.affiliates?.[link.affiliateId] ||
+      Object.values(state.affiliates || {}).find((a) => a.affiliateId === link.affiliateId);
+    if (!affiliate || affiliate.status !== 'active') {
+      res.status(404).json({ error: 'Affiliate account is inactive.' });
+      return;
+    }
+
+    const story = state.stories.find((s) => s.id === link.storyId);
+    if (!story || story.publicationStatus !== 'published') {
+      res.status(404).json({ error: 'Story not found.' });
+      return;
+    }
+
+    // Record click
+    const visitorId = crypto.randomBytes(8).toString('hex');
+    const now = new Date().toISOString();
+    const click: import('./server/affiliateTypes.ts').AffiliateClick = {
+      id: `click_${crypto.randomBytes(8).toString('hex')}`,
+      shortCode,
+      affiliateId: affiliate.affiliateId,
+      storyId: link.storyId,
+      visitorId,
+      ipAddress: req.ip || req.socket?.remoteAddress || '',
+      userAgent: req.headers['user-agent'] || '',
+      referrer: req.headers.referer || '',
+      clickedAt: now,
+      isUnique: true,
+    };
+
+    state.affiliateClicks = state.affiliateClicks || [];
+    state.affiliateClicks.push(click);
+
+    // Update link stats
+    link.clicks += 1;
+    link.uniqueClicks += 1;
+    link.updatedAt = now;
+
+    // Update affiliate stats
+    affiliate.totalClicks += 1;
+
+    saveState();
+    void import('./server/affiliateFirestore.ts').then(m => m.saveAffiliateDoc('affiliates', affiliate.affiliateId, affiliate)).catch(() => {});
+
+    // Set attribution cookie/localStorage hint via redirect URL
+    const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
+    const storyPath = `/story/${encodeURIComponent(link.storyId)}`;
+    const redirectUrl = `${baseUrl}${storyPath}?aff=${encodeURIComponent(shortCode)}`;
+
+    res.redirect(302, redirectUrl);
+  });
+
+  // GET /api/affiliate/dashboard - affiliate dashboard data
+  app.get('/api/affiliate/dashboard', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      // Check if suspended/inactive
+      const anyAff = Object.values(state.affiliates || {}).find(
+        (a) => a.userId === user.id,
+      );
+      if (anyAff) {
+        res.status(403).json({ error: 'Affiliate account is not active.', status: anyAff.status });
+        return;
+      }
+      res.status(403).json({ error: 'Not an affiliate.' });
+      return;
+    }
+
+    const clearance = await processDueCommissionClearance();
+    if (!clearance.ok) {
+      res.status(500).json({ error: 'Commission clearance could not be completed. Please try again.' });
+      return;
+    }
+
+    const commissions = Object.values(state.affiliateCommissions || {}).filter(
+      (c) => c.affiliateId === affiliate.affiliateId,
+    );
+    const withdrawals = Object.values(state.affiliateWithdrawals || {}).filter(
+      (w) => w.affiliateId === affiliate.affiliateId,
+    );
+    const links = Object.values(state.affiliateLinks || {}).filter(
+      (l) => l.affiliateId === affiliate.affiliateId,
+    );
+
+    const totalEarnings = commissions
+      .filter((c) => c.status !== 'reversed')
+      .reduce((sum, c) => sum + c.commissionAmount, 0);
+    const pendingCommission = commissions
+      .filter((c) => c.status === 'pending')
+      .reduce((sum, c) => sum + c.commissionAmount, 0);
+    const availableBalance = commissions
+      .filter((c) => c.status === 'available')
+      .reduce((sum, c) => sum + c.commissionAmount, 0);
+    const reservedOrPaid = withdrawals
+      .filter((w) => w.status === 'pending' || w.status === 'approved' || w.status === 'processing' || w.status === 'paid')
+      .reduce((sum, w) => sum + w.amount, 0);
+
+    res.json({
+      affiliate,
+      stats: {
+        totalEarnings,
+        pendingCommission,
+        availableBalance: Math.max(0, availableBalance - reservedOrPaid),
+        successfulSales: commissions.filter((c) => c.status !== 'reversed').length,
+        totalClicks: affiliate.totalClicks,
+        conversionRate: affiliate.totalClicks > 0
+          ? (commissions.length / affiliate.totalClicks) * 100
+          : 0,
+      },
+      commissions: commissions.sort(
+        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+      ),
+      withdrawals: withdrawals.sort(
+        (a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt),
+      ),
+      links,
+      settings: state.affiliateSettings,
+    });
+  });
+
+  // POST /api/affiliate/withdraw - request withdrawal
+  app.post('/api/affiliate/withdraw', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const amount = Number(req.body?.amount);
+    const payoutMethod: import('./server/affiliateTypes.ts').AffiliatePayoutMethod =
+      req.body?.payoutMethod === 'bank_transfer' ? 'bank_transfer' : 'upi';
+
+    if (isNaN(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Valid amount is required.' });
+      return;
+    }
+
+    const clearance = await processDueCommissionClearance();
+    if (!clearance.ok) {
+      res.status(500).json({ error: 'Commission clearance could not be completed. Please try again.' });
+      return;
+    }
+
+    // Use authoritative Firestore settings for minimum withdrawal when available.
+    let effectiveSettings: any = state.affiliateSettings;
+    try {
+      const fxSettings = await import('./server/affiliateFirestore.ts');
+      const fsSettings = await fxSettings.getAffiliateSettingsFromFirestore();
+      if (fsSettings.ok && fsSettings.settings) {
+        effectiveSettings = { ...(effectiveSettings || {}), ...fsSettings.settings };
+        state.affiliateSettings = { ...(state.affiliateSettings || {}), ...fsSettings.settings } as any;
+      } else if (!fsSettings.ok && isProdRuntime()) {
+        res.status(500).json({ error: 'Settings database temporarily unavailable. Please try again.' });
+        return;
+      }
+    } catch {
+      if (isProdRuntime()) {
+        res.status(500).json({ error: 'Settings database temporarily unavailable. Please try again.' });
+        return;
+      }
+    }
+
+    const minWithdrawal = effectiveSettings?.minimumWithdrawalAmount;
+    if (minWithdrawal === null || minWithdrawal === undefined || minWithdrawal <= 0) {
+      res.status(400).json({ error: 'Minimum withdrawal amount is not configured yet. Please contact support.' });
+      return;
+    }
+    if (amount < minWithdrawal) {
+      res.status(400).json({ error: `Minimum withdrawal amount is ${minWithdrawal}.` });
+      return;
+    }
+
+    // Verify payment details exist
+    const rawPaymentDetails = state.affiliatePaymentDetails?.[affiliate.affiliateId];
+    if (!rawPaymentDetails) {
+      res.status(400).json({ error: 'Please add your payment details before submitting a withdrawal request.' });
+      return;
+    }
+
+    // Decrypt payment details for use
+    const paymentDetails = {
+      ...rawPaymentDetails,
+      upiId: rawPaymentDetails.upiId ? decryptField(rawPaymentDetails.upiId) : undefined,
+      bankDetails: rawPaymentDetails.bankDetails
+        ? {
+            accountHolderName: rawPaymentDetails.bankDetails.accountHolderName,
+            accountNumber: rawPaymentDetails.bankDetails.accountNumber ? decryptField(rawPaymentDetails.bankDetails.accountNumber) : undefined,
+            ifscCode: rawPaymentDetails.bankDetails.ifscCode ? decryptField(rawPaymentDetails.bankDetails.ifscCode) : undefined,
+            bankName: rawPaymentDetails.bankDetails.bankName,
+          }
+        : undefined,
+    };
+
+    // Verify selected payout method has details
+    if (payoutMethod === 'upi' && !paymentDetails.upiId) {
+      res.status(400).json({ error: 'Please add your payment details before submitting a withdrawal request.' });
+      return;
+    }
+    if (payoutMethod === 'bank_transfer' && !paymentDetails.bankDetails?.accountNumber) {
+      res.status(400).json({ error: 'Please add your payment details before submitting a withdrawal request.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const withdrawalId = `affwd_${crypto.randomBytes(8).toString('hex')}`;
+    const withdrawal: import('./server/affiliateTypes.ts').AffiliateWithdrawal = {
+      id: withdrawalId,
+      affiliateId: affiliate.affiliateId,
+      amount,
+      currency: 'INR',
+      payoutMethod,
+      upiId: paymentDetails.upiId,
+      bankDetails: paymentDetails.bankDetails,
+      status: 'pending',
+      requestedAt: now,
+      updatedAt: now,
+    };
+
+    // Atomic balance reservation + duplicate check in Firestore.
+    try {
+      const fx = await import('./server/affiliateFirestore.ts');
+      const txResult = await fx.createWithdrawalTx({
+        withdrawal,
+        affiliateId: affiliate.affiliateId,
+        amount,
+        minWithdrawal,
+      });
+      if (txResult.ok) {
+        state.affiliateWithdrawals = state.affiliateWithdrawals || {};
+        state.affiliateWithdrawals[withdrawalId] = withdrawal;
+        saveState();
+        res.status(201).json({ ok: true, withdrawal });
+        return;
+      }
+      if (txResult.reason !== 'FIRESTORE_UNAVAILABLE') {
+        if (txResult.reason === 'INSUFFICIENT_BALANCE') {
+          res.status(400).json({ error: 'Insufficient available balance.' });
+          return;
+        }
+        if (txResult.reason === 'PENDING_WITHDRAWAL_EXISTS') {
+          res.status(400).json({ error: 'You already have a pending withdrawal request.' });
+          return;
+        }
+        if (txResult.reason === 'BELOW_MINIMUM') {
+          res.status(400).json({ error: `Minimum withdrawal amount is ${minWithdrawal}.` });
+          return;
+        }
+        if (fx.isProductionRuntime()) {
+          res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
+          return;
+        }
+      }
+      // Firestore unavailable in development: fall back to in-memory checks
+      const commissions = Object.values(state.affiliateCommissions || {}).filter(
+        (c) => c.affiliateId === affiliate.affiliateId && c.status === 'available',
+      );
+      const withdrawals = Object.values(state.affiliateWithdrawals || {}).filter(
+        (w) =>
+          w.affiliateId === affiliate.affiliateId &&
+          (w.status === 'pending' || w.status === 'approved' || w.status === 'processing' || w.status === 'paid'),
+      );
+      const availableBalance = commissions.reduce((sum, c) => sum + c.commissionAmount, 0) -
+        withdrawals.reduce((sum, w) => sum + w.amount, 0);
+      if (amount > availableBalance) {
+        res.status(400).json({ error: 'Insufficient available balance.' });
+        return;
+      }
+      if (withdrawals.some((w) => w.status === 'pending')) {
+        res.status(400).json({ error: 'You already have a pending withdrawal request.' });
+        return;
+      }
+      state.affiliateWithdrawals = state.affiliateWithdrawals || {};
+      state.affiliateWithdrawals[withdrawalId] = withdrawal;
+      saveState();
+      res.status(201).json({ ok: true, withdrawal });
+      return;
+    } catch (err) {
+      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+      if (isProd) {
+        res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
+        return;
+      }
+    }
+    res.status(201).json({ ok: true, withdrawal });
+  });
+
+  // GET /api/affiliate/payment-details - get own payment details (masked for display)
+  app.get('/api/affiliate/payment-details', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const details = state.affiliatePaymentDetails?.[affiliate.affiliateId];
+    if (!details) {
+      res.json({ paymentDetails: null });
+      return;
+    }
+
+    // Decrypt and return masked version for display
+    const decryptedUpi = details.upiId ? decryptField(details.upiId) : undefined;
+    const decryptedAccount = details.bankDetails?.accountNumber
+      ? decryptField(details.bankDetails.accountNumber)
+      : undefined;
+    const decryptedIfsc = details.bankDetails?.ifscCode
+      ? decryptField(details.bankDetails.ifscCode)
+      : undefined;
+
+    const maskedDetails = {
+      ...details,
+      upiId: decryptedUpi ? maskSensitive(decryptedUpi) : undefined,
+      bankDetails: details.bankDetails
+        ? {
+            accountHolderName: details.bankDetails.accountHolderName,
+            accountNumber: decryptedAccount ? maskBankAccount(decryptedAccount) : undefined,
+            ifscCode: decryptedIfsc,
+            bankName: details.bankDetails.bankName,
+          }
+        : undefined,
+    };
+
+    res.json({ paymentDetails: maskedDetails });
+  });
+
+  // POST /api/affiliate/payment-details - create or update payment details
+  app.post('/api/affiliate/payment-details', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const payoutMethod: import('./server/affiliateTypes.ts').AffiliatePayoutMethod =
+      req.body?.payoutMethod === 'bank_transfer' ? 'bank_transfer' : 'upi';
+
+    // Validate based on payout method
+    if (payoutMethod === 'upi') {
+      const upiId = typeof req.body?.upiId === 'string' ? req.body.upiId.trim() : '';
+      if (!upiId || !/^[\w.\-]+@[\w.\-]+$/.test(upiId)) {
+        res.status(400).json({ error: 'Valid UPI ID is required.' });
+        return;
+      }
+    } else {
+      const accountHolderName = typeof req.body?.accountHolderName === 'string' ? req.body.accountHolderName.trim() : '';
+      const accountNumber = typeof req.body?.accountNumber === 'string' ? req.body.accountNumber.trim() : '';
+      const ifscCode = typeof req.body?.ifscCode === 'string' ? req.body.ifscCode.trim() : '';
+      const bankName = typeof req.body?.bankName === 'string' ? req.body.bankName.trim() : '';
+
+      if (!accountHolderName) {
+        res.status(400).json({ error: 'Account holder name is required.' });
+        return;
+      }
+      if (!accountNumber || !/^\d{9,18}$/.test(accountNumber)) {
+        res.status(400).json({ error: 'Valid bank account number is required (9-18 digits).' });
+        return;
+      }
+      if (!ifscCode || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifscCode)) {
+        res.status(400).json({ error: 'Valid IFSC code is required.' });
+        return;
+      }
+      if (!bankName) {
+        res.status(400).json({ error: 'Bank name is required.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const existingDetails = state.affiliatePaymentDetails?.[affiliate.affiliateId];
+    const details: import('./server/affiliateTypes.ts').AffiliatePaymentDetails = {
+      affiliateId: affiliate.affiliateId,
+      userId: affiliate.userId,
+      firebaseUid: affiliate.firebaseUid,
+      payoutMethod,
+      upiId:
+        payoutMethod === 'upi'
+          ? encryptField((req.body?.upiId as string).trim())
+          : existingDetails?.upiId,
+      bankDetails:
+        payoutMethod === 'bank_transfer'
+          ? {
+              accountHolderName: (req.body?.accountHolderName as string).trim(),
+              accountNumber: encryptField((req.body?.accountNumber as string).trim()),
+              ifscCode: encryptField((req.body?.ifscCode as string).trim()),
+              bankName: (req.body?.bankName as string).trim(),
+            }
+          : existingDetails?.bankDetails,
+      createdAt: existingDetails?.createdAt || now,
+      updatedAt: now,
+      updatedBy: user.id,
+    };
+
+    state.affiliatePaymentDetails = state.affiliatePaymentDetails || {};
+    state.affiliatePaymentDetails[affiliate.affiliateId] = details;
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok = await m.saveAffiliateDoc('affiliatePaymentDetails', affiliate.affiliateId, details);
+      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist payment details to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist payment details to database.' });
+        return;
+      }
+    }
+
+    res.status(201).json({ ok: true, paymentDetails: maskStoredPaymentDetails(details) });
+  });
+
+  // DELETE /api/affiliate/payment-details - clear own details (scope=upi|bank|all, default all)
+  app.delete('/api/affiliate/payment-details', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const affiliate = getActiveAffiliate(user);
+    if (!affiliate) {
+      res.status(403).json({ error: 'Active affiliate account required.' });
+      return;
+    }
+
+    const scope = req.query?.scope ?? req.body?.scope;
+    const result = await clearPaymentDetailsScopeForAffiliate(affiliate.affiliateId, scope);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error || 'Failed to clear payment details.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      cleared: result.cleared,
+      paymentDetails: result.paymentDetails ?? null,
+    });
+  });
+
+  // Admin: DELETE /api/admin/affiliate/payment-details/:affiliateId - admin clear (scope=upi|bank|all)
+  app.delete('/api/admin/affiliate/payment-details/:affiliateId', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const affiliateId = req.params.affiliateId;
+    const exists =
+      Boolean(state.affiliates?.[affiliateId]) ||
+      Object.values(state.affiliates || {}).some((a) => a.affiliateId === affiliateId);
+    if (!exists) {
+      res.status(404).json({ error: 'Affiliate not found.' });
+      return;
+    }
+    const scope = req.query?.scope ?? req.body?.scope;
+    const result = await clearPaymentDetailsScopeForAffiliate(affiliateId, scope);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error || 'Failed to clear payment details.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      cleared: result.cleared,
+      paymentDetails: result.paymentDetails ?? null,
+    });
+  });
+
+  // Admin: GET /api/admin/affiliate/payment-details/:affiliateId - admin payout access
+  app.get('/api/admin/affiliate/payment-details/:affiliateId', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const affiliateId = req.params.affiliateId;
+    const details = state.affiliatePaymentDetails?.[affiliateId];
+    if (!details) {
+      res.status(404).json({ error: 'Payment details not found.' });
+      return;
+    }
+
+    // Admin gets full details for payout processing (decrypted)
+    const decryptedDetails = {
+      ...details,
+      upiId: details.upiId ? decryptField(details.upiId) : undefined,
+      bankDetails: details.bankDetails
+        ? {
+            accountHolderName: details.bankDetails.accountHolderName,
+            accountNumber: details.bankDetails.accountNumber ? decryptField(details.bankDetails.accountNumber) : undefined,
+            ifscCode: details.bankDetails.ifscCode ? decryptField(details.bankDetails.ifscCode) : undefined,
+            bankName: details.bankDetails.bankName,
+          }
+        : undefined,
+    };
+    res.json({ paymentDetails: decryptedDetails });
+  });
+
+  // Admin: list all affiliate applications
+  app.get('/api/admin/affiliate/applications', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const applications = Object.values(state.affiliateApplications || {}).sort(
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+    );
+    res.json({ applications });
+  });
+
+  // Admin: approve/reject/suspend affiliate application
+  app.post('/api/admin/affiliate/applications/:id/review', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const appId = req.params.id;
+    const application = state.affiliateApplications?.[appId];
+    if (!application) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+
+    const action = req.body?.action;
+    const now = new Date().toISOString();
+
+    if (action === 'approve') {
+      application.status = 'approved';
+      application.reviewedBy = user.id;
+      application.reviewedAt = now;
+      application.updatedAt = now;
+
+      // Create affiliate record
+      const affiliateId = `AFF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const affiliate: import('./server/affiliateTypes.ts').Affiliate = {
+        affiliateId,
+        userId: application.userId,
+        firebaseUid: application.firebaseUid,
+        displayName: application.displayName,
+        email: application.email,
+        phone: application.phone,
+        preferredLanguage: application.preferredLanguage,
+        socialDetails: application.socialDetails,
+        status: 'active',
+        applicationId: appId,
+        commissionRate: state.affiliateSettings?.commissionRate || 15,
+        createdAt: now,
+        updatedAt: now,
+        approvedBy: user.id,
+        approvedAt: now,
+        totalClicks: 0,
+        totalSales: 0,
+        totalCommissionEarned: 0,
+        totalCommissionPending: 0,
+        totalCommissionAvailable: 0,
+        totalWithdrawn: 0,
+      };
+
+      state.affiliates = state.affiliates || {};
+      state.affiliates[affiliateId] = affiliate;
+    } else if (action === 'reject') {
+      application.status = 'rejected';
+      application.reviewedBy = user.id;
+      application.reviewedAt = now;
+      application.updatedAt = now;
+      application.rejectionReason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    } else if (action === 'suspend') {
+      application.status = 'suspended';
+      application.reviewedBy = user.id;
+      application.reviewedAt = now;
+      application.updatedAt = now;
+
+      // Also suspend affiliate if exists
+      const aff = Object.values(state.affiliates || {}).find(
+        (a) => a.applicationId === appId,
+      );
+      if (aff) {
+        aff.status = 'suspended';
+        aff.suspendedAt = now;
+        aff.suspendedBy = user.id;
+        aff.updatedAt = now;
+      }
+    } else if (action === 'reactivate') {
+      application.status = 'approved';
+      application.updatedAt = now;
+
+      const aff = Object.values(state.affiliates || {}).find(
+        (a) => a.applicationId === appId,
+      );
+      if (aff) {
+        aff.status = 'active';
+        aff.reactivatedAt = now;
+        aff.reactivatedBy = user.id;
+        aff.updatedAt = now;
+      }
+    } else if (action === 'under_review') {
+      application.status = 'under_review';
+      application.updatedAt = now;
+    } else {
+      res.status(400).json({ error: 'Invalid action.' });
+      return;
+    }
+
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok1 = await m.saveAffiliateDoc('affiliateApplications', application.id, application);
+      const newAff = Object.values(state.affiliates || {}).find((a: any) => a.applicationId === application.id);
+      let ok2 = true;
+      if (newAff) {
+        ok2 = await m.saveAffiliateDoc('affiliates', (newAff as any).affiliateId, newAff);
+      }
+      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist review to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist review to database.' });
+        return;
+      }
+    }
+     res.json({ ok: true, application });
+  });
+
+  // Admin: list all affiliates
+  app.get('/api/admin/affiliate/affiliates', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const affiliates = Object.values(state.affiliates || {});
+    res.json({ affiliates });
+  });
+
+  // Admin: list all affiliate links (story-wise stats)
+  app.get('/api/admin/affiliate/links', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const links = Object.values(state.affiliateLinks || {}).map((l) => ({
+      ...l,
+      storyTitle: state.stories.find((s) => s.id === l.storyId)?.title || l.storyId,
+    }));
+    res.json({ links });
+  });
+
+  // Admin: list all withdrawals
+  app.get('/api/admin/affiliate/withdrawals', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const withdrawals = Object.values(state.affiliateWithdrawals || {}).sort(
+      (a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt),
+    );
+    res.json({ withdrawals });
+  });
+
+  // Admin: review withdrawal
+  app.post('/api/admin/affiliate/withdrawals/:id/review', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const wdId = req.params.id;
+    const withdrawal = state.affiliateWithdrawals?.[wdId];
+    if (!withdrawal) {
+      res.status(404).json({ error: 'Withdrawal not found.' });
+      return;
+    }
+
+    const action = req.body?.action;
+    if (action !== 'approve' && action !== 'reject' && action !== 'paid') {
+      res.status(400).json({ error: 'Invalid action.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const patch: Record<string, any> = { updatedAt: now };
+    if (action === 'approve') {
+      patch.status = 'approved';
+      patch.reviewedBy = user.id;
+      patch.reviewedAt = now;
+    } else if (action === 'reject') {
+      patch.status = 'rejected';
+      patch.reviewedBy = user.id;
+      patch.reviewedAt = now;
+      patch.rejectionReason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    } else if (action === 'paid') {
+      patch.status = 'paid';
+      patch.paidAt = now;
+      patch.paidBy = user.id;
+      patch.paymentReference = typeof req.body?.paymentReference === 'string' ? req.body.paymentReference : undefined;
+    }
+
+    // Atomic status transition in Firestore (prevents double-approval/payout)
+    try {
+      const fx = await import('./server/affiliateFirestore.ts');
+      const txResult = await fx.reviewWithdrawalTx({
+        withdrawalId: withdrawal.id,
+        action,
+        patch,
+      });
+      if (txResult.ok) {
+        Object.assign(withdrawal, patch);
+        saveState();
+        res.json({ ok: true, withdrawal });
+        return;
+      }
+      if (txResult.reason !== 'FIRESTORE_UNAVAILABLE') {
+        if (txResult.reason === 'NOT_FOUND') {
+          res.status(404).json({ error: 'Withdrawal not found.' });
+          return;
+        }
+        if (txResult.reason?.startsWith('INVALID_TRANSITION')) {
+          res.status(409).json({ error: 'Withdrawal is not in a valid state for this action.' });
+          return;
+        }
+        if (fx.isProductionRuntime()) {
+          res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
+          return;
+        }
+      }
+      // Firestore unavailable in development: fall back to in-memory transition
+      const allowed =
+        (action === 'approve' && withdrawal.status === 'pending') ||
+        (action === 'reject' && withdrawal.status === 'pending') ||
+        (action === 'paid' && withdrawal.status === 'approved');
+      if (!allowed) {
+        res.status(409).json({ error: 'Withdrawal is not in a valid state for this action.' });
+        return;
+      }
+      Object.assign(withdrawal, patch);
+      saveState();
+      res.json({ ok: true, withdrawal });
+      return;
+    } catch (err) {
+      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+      if (isProd) {
+        res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
+        return;
+      }
+    }
+    Object.assign(withdrawal, patch);
+    saveState();
+    res.json({ ok: true, withdrawal });
+  });
+
+  // Admin: update affiliate settings
+  app.post('/api/admin/affiliate/settings', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const settings = state.affiliateSettings || {
+      commissionRate: 15,
+      minimumWithdrawalAmount: null,
+      commissionClearanceDays: null,
+      attributionStorageStrategy: 'server_session',
+      selfReferralPrevention: true,
+    };
+
+    if (typeof req.body?.commissionRate === 'number') {
+      settings.commissionRate = Math.max(0, Math.min(100, req.body.commissionRate));
+    }
+    if (req.body?.minimumWithdrawalAmount === null) {
+      settings.minimumWithdrawalAmount = null;
+    } else if (typeof req.body?.minimumWithdrawalAmount === 'number') {
+      settings.minimumWithdrawalAmount = Math.max(0, req.body.minimumWithdrawalAmount);
+    }
+    if (req.body?.commissionClearanceDays === null) {
+      settings.commissionClearanceDays = null;
+    } else if (typeof req.body?.commissionClearanceDays === 'number' && Number.isFinite(req.body.commissionClearanceDays)) {
+      settings.commissionClearanceDays = Math.max(0, Math.floor(req.body.commissionClearanceDays));
+    }
+    if (typeof req.body?.selfReferralPrevention === 'boolean') {
+      settings.selfReferralPrevention = req.body.selfReferralPrevention;
+    }
+    settings.updatedBy = user.id;
+    settings.updatedAt = new Date().toISOString();
+
+    state.affiliateSettings = settings;
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok = await m.saveAffiliateDoc('affiliateSettings', 'default', settings);
+      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist settings to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist settings to database.' });
+        return;
+      }
+    }
+    res.json({ ok: true, settings });
+  });
+
+  // POST /api/affiliate/attribute - record referral attribution for a customer
+  app.post('/api/affiliate/attribute', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const shortCode = typeof req.body?.shortCode === 'string' ? req.body.shortCode.trim() : '';
+    if (!shortCode) {
+      res.status(400).json({ error: 'Short code is required.' });
+      return;
+    }
+
+    const linkId = state.affiliateShortCodeIndex?.[shortCode];
+    if (!linkId) {
+      res.status(404).json({ error: 'Referral link not found.' });
+      return;
+    }
+
+    const link = state.affiliateLinks?.[linkId];
+    if (!link || link.status !== 'active') {
+      res.status(400).json({ error: 'Referral link is inactive.' });
+      return;
+    }
+
+    const affiliate = Object.values(state.affiliates || {}).find(
+      (a) => a.affiliateId === link.affiliateId,
+    );
+    if (!affiliate || affiliate.status !== 'active') {
+      res.status(400).json({ error: 'Affiliate is inactive.' });
+      return;
+    }
+
+    const customerId = user.firebaseUid || user.id;
+
+    // Self-referral prevention
+    if (state.affiliateSettings?.selfReferralPrevention !== false) {
+      if (affiliate.userId === user.id || affiliate.firebaseUid === customerId) {
+        res.status(400).json({ error: 'Self-referral is not allowed.' });
+        return;
+      }
+    }
+
+    // First valid attribution wins - don't overwrite existing
+    if (state.affiliateAttributionByCustomer?.[customerId]) {
+      res.json({ ok: true, alreadyAttributed: true });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
+    const attribution: import('./server/affiliateTypes.ts').AffiliateAttribution = {
+      id: attrId,
+      customerId,
+      firebaseUid: user.firebaseUid,
+      affiliateId: affiliate.affiliateId,
+      shortCode,
+      storyId: link.storyId,
+      attributedAt: now,
+      isActive: true,
+    };
+
+    state.affiliateAttributions = state.affiliateAttributions || {};
+    state.affiliateAttributions[attrId] = attribution;
+    state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+    state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+    saveState();
+    // Await Firestore persistence (authoritative in production)
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok1 = await m.saveAffiliateDoc('affiliateAttributions', attrId, attribution);
+      const ok2 = await m.saveAffiliateDoc('affiliateAttributions', `customer_${customerId}`, { customerId, affiliateId: affiliate.affiliateId });
+      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+        res.status(500).json({ error: 'Failed to persist attribution to database.' });
+        return;
+      }
+    } catch {
+      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+        res.status(500).json({ error: 'Failed to persist attribution to database.' });
+        return;
+      }
+    }
+
+    res.json({ ok: true, attributed: true });
+  });
+
+  // GET /api/affiliate/attribution - check if current user has attribution
+  app.get('/api/affiliate/attribution', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const customerId = user.firebaseUid || user.id;
+    const affiliateId = state.affiliateAttributionByCustomer?.[customerId];
+    const affiliate = affiliateId
+      ? Object.values(state.affiliates || {}).find((a) => a.affiliateId === affiliateId)
+      : null;
+
+    res.json({
+      hasAttribution: Boolean(affiliateId),
+      affiliateId: affiliateId || null,
+      affiliateName: affiliate?.displayName || null,
+    });
+  });
+
+  // Admin: affiliate commissions list
+  app.get('/api/admin/affiliate/commissions', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+
+    const clearance = await processDueCommissionClearance();
+    if (!clearance.ok) {
+      res.status(500).json({ error: 'Commission clearance could not be completed. Please try again.' });
+      return;
+    }
+
+    const commissions = Object.values(state.affiliateCommissions || {})
+      .map((c) => ({
+        ...c,
+        storyTitle: state.stories.find((s) => s.id === c.storyId)?.title || c.storyId,
+      }))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    res.json({ commissions });
+  });
+
+  // Admin: manually clear one pending commission to available (audited, idempotent)
+  app.post('/api/admin/affiliate/commissions/:id/clear', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user || !isAdminUser(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const commissionId = req.params.id;
+    const nowIso = new Date().toISOString();
+    try {
+      const fx = await import('./server/affiliateFirestore.ts');
+      const result = await fx.clearCommissionTx({
+        commissionId,
+        clearedBy: user.id,
+        manual: true,
+        now: nowIso,
+      });
+      if (result.ok && result.cleared) {
+        applyCommissionClearedToState(commissionId, nowIso, user.id, 'Manual admin clearance');
+        res.json({ ok: true, commission: state.affiliateCommissions?.[commissionId] || result.commission });
+        return;
+      }
+      if (result.ok) {
+        res.status(409).json({ error: 'Commission was not cleared.' });
+        return;
+      }
+      if (result.reason === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Commission not found.' });
+        return;
+      }
+      if (result.reason?.startsWith('INVALID_TRANSITION') || result.reason === 'COMMISSION_REVERSED') {
+        res.status(409).json({ error: 'Commission cannot be cleared in its current state.' });
+        return;
+      }
+      if (result.reason === 'FIRESTORE_UNAVAILABLE' && !isProdRuntime()) {
+        const fallback = clearCommissionInMemory(commissionId, user.id, true);
+        if (!fallback.ok) {
+          res.status(fallback.status || 409).json({ error: fallback.error || 'Commission cannot be cleared.' });
+          return;
+        }
+        res.json({ ok: true, commission: fallback.commission });
+        return;
+      }
+      res.status(500).json({ error: 'Failed to clear commission. Please try again.' });
+      return;
+    } catch {
+      if (!isProdRuntime()) {
+        const fallback = clearCommissionInMemory(commissionId, user.id, true);
+        if (!fallback.ok) {
+          res.status(fallback.status || 409).json({ error: fallback.error || 'Commission cannot be cleared.' });
+          return;
+        }
+        res.json({ ok: true, commission: fallback.commission });
+        return;
+      }
+      res.status(500).json({ error: 'Failed to clear commission. Please try again.' });
+      return;
+    }
+  });
 
   app.post('/api/cashfree/webhook', handlePaymentWebhook);
   app.post('/api/orders/webhook', handlePaymentWebhook);
@@ -2125,7 +4078,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    grantVerifiedOrderEntitlement(order, user, { isSandbox: true });
+    await grantVerifiedOrderEntitlement(order, user, { isSandbox: true });
     res.json({
       verified: true,
       order,
@@ -3687,7 +5640,33 @@ Respond with strictly valid JSON in this exact structure:
 
 export async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
-  const { app } = createGoppoApp();
+  const { app, state } = createGoppoApp();
+
+  // Load affiliate state from Firestore (authoritative in production)
+  // This runs before the server starts listening to ensure data is available
+  try {
+    const { loadAffiliateStateFromFirestore } = await import('./server/affiliateFirestore.ts');
+    const firestoreState = await loadAffiliateStateFromFirestore();
+    if (firestoreState) {
+      state.affiliateApplications = firestoreState.affiliateApplications || state.affiliateApplications;
+      state.affiliates = firestoreState.affiliates || state.affiliates;
+      state.affiliateLinks = firestoreState.affiliateLinks || state.affiliateLinks;
+      state.affiliateClicks = Array.isArray(firestoreState.affiliateClicks) ? firestoreState.affiliateClicks : state.affiliateClicks;
+      state.affiliateAttributions = firestoreState.affiliateAttributions || state.affiliateAttributions;
+      state.affiliateCommissions = firestoreState.affiliateCommissions || state.affiliateCommissions;
+      state.affiliateWithdrawals = firestoreState.affiliateWithdrawals || state.affiliateWithdrawals;
+      state.affiliatePaymentDetails = firestoreState.affiliatePaymentDetails || state.affiliatePaymentDetails;
+      if (firestoreState.affiliateSettings) state.affiliateSettings = firestoreState.affiliateSettings;
+      state.affiliateShortCodeIndex = firestoreState.affiliateShortCodeIndex || state.affiliateShortCodeIndex;
+      state.affiliateAttributionByCustomer = firestoreState.affiliateAttributionByCustomer || state.affiliateAttributionByCustomer;
+      console.log('[Server] Affiliate state loaded from Firestore (authoritative)');
+    } else {
+      console.log('[Server] Firestore unavailable for affiliate state; using disk state (dev fallback)');
+    }
+  } catch (err) {
+    console.error('[Server] Failed to load affiliate state from Firestore:', err);
+    console.log('[Server] Falling back to disk state');
+  }
 
   const distPath = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distPath);

@@ -1,17 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Check,
-  Copy,
-  Link2,
-  Lock,
-  RotateCcw,
-  Share2,
-  ShieldAlert,
-  ShieldCheck,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Link2, Lock, Share2, ShieldCheck } from 'lucide-react';
 import { AFFILIATE_TRANSLATIONS } from '../i18n/affiliateTranslations';
 import {
-  DEMO_ACTIVITY,
   buildShortReferralUrl,
   computeAffiliateMetrics,
   formatInr,
@@ -20,17 +10,19 @@ import {
   roundInr,
 } from '../data/affiliateDemoData';
 import {
-  createShortLinkInStore,
-  loadAffiliateDemoStore,
-  resetAffiliateDemoStore,
-  submitWithdrawalInStore,
-  subscribeAffiliateDemoStore,
-  updateAffiliateProfileInStore,
-  upsertApplicationInStore,
-  type AffiliateDemoStoreState,
-} from '../utils/affiliateDemoStore';
+  applyAffiliate,
+  clearAffiliatePaymentDetails,
+  createAffiliateLink,
+  emptyAffiliateSettings,
+  fetchAffiliatePortalData,
+  requestAffiliateWithdrawal,
+  saveAffiliatePaymentDetails,
+  updateAffiliateProfile,
+  type AffiliatePortalData,
+} from '../services/affiliateApi';
 import type {
   AffiliateAccount,
+  AffiliateActivityItem,
   AffiliatePaymentMethod,
   AffiliateSectionTab,
   AffiliateStatus,
@@ -45,12 +37,11 @@ interface AffiliatePortalViewProps {
   onChangeLanguage: (lang: Language) => void;
   stories: StoryItem[];
   user: UserProfile | null;
+  authToken?: string | null;
   activeTab: AffiliateSectionTab;
   onTabChange: (tab: AffiliateSectionTab) => void;
   onNavigate: (route: ActiveRoute) => void;
 }
-
-type PreviewPersona = 'auto' | 'public' | AffiliateStatus;
 
 const STATUS_TEXT_COLOR: Record<AffiliateStatus, string> = {
   draft: 'text-[#C8BEE0]',
@@ -102,73 +93,81 @@ function fallbackCopy(text: string): boolean {
   }
 }
 
+const APPLICATION_DRAFT_KEY = 'gk_affiliate_application_draft_v1';
+
+interface ApplicationDraft {
+  fullName?: string;
+  email?: string;
+  mobile?: string;
+  preferredLanguage?: Language;
+  socialDetails?: string;
+}
+
+function readApplicationDraft(): ApplicationDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(APPLICATION_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ApplicationDraft;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveApplicationDraft(draft: ApplicationDraft): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(APPLICATION_DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // Ignore storage errors in restricted browsers.
+  }
+}
+
+function clearApplicationDraft(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(APPLICATION_DRAFT_KEY);
+  } catch {
+    // Ignore storage errors in restricted browsers.
+  }
+}
+
 export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
   language,
   onChangeLanguage,
   stories,
   user,
+  authToken = null,
   activeTab,
   onTabChange,
   onNavigate,
 }) => {
   const s = AFFILIATE_TRANSLATIONS[language];
-  const [store, setStore] = useState<AffiliateDemoStoreState>(() => loadAffiliateDemoStore());
-  const [previewPersona, setPreviewPersona] = useState<PreviewPersona>('auto');
+  const [portal, setPortal] = useState<AffiliatePortalData>(() => ({
+    account: null,
+    links: [],
+    commissions: [],
+    withdrawals: [],
+    settings: emptyAffiliateSettings(),
+  }));
+  const [loadingPortal, setLoadingPortal] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
-  // Sync with Admin Affiliate Panel changes in the same browser
+  const refreshPortal = useCallback(async () => {
+    const { data, error } = await fetchAffiliatePortalData({ token: authToken, stories });
+    setPortal(data);
+    setLoadError(error);
+    setLoadingPortal(false);
+  }, [authToken, stories]);
+
   useEffect(() => {
-    const refresh = () => setStore(loadAffiliateDemoStore());
-    return subscribeAffiliateDemoStore(refresh);
-  }, []);
+    void refreshPortal();
+  }, [refreshPortal]);
 
-  // Resolve current account strictly — normal logged-in users are NOT auto-enrolled!
-  const userOwnAccount: AffiliateAccount | null = useMemo(() => {
-    if (!user?.email) return null;
-    return (
-      store.affiliates.find(
-        (a) => a.userEmail.toLowerCase() === user.email.toLowerCase(),
-      ) || null
-    );
-  }, [store.affiliates, user?.email]);
-
-  const activeAccount: AffiliateAccount | null = useMemo(() => {
-    if (previewPersona === 'auto') return userOwnAccount;
-    if (previewPersona === 'public') return null;
-    if (previewPersona === 'draft') {
-      return {
-        id: 'aff_preview_draft',
-        affiliateId: '',
-        userEmail: user?.email || 'preview@example.com',
-        fullName: user?.name || 'সায়ন্তন ঘোষ (নমুনা)',
-        email: user?.email || 'sayantan.demo@example.com',
-        mobile: '9830112233',
-        preferredLanguage: language,
-        socialDetails: 'YouTube: @BanglaAudioDemo',
-        termsAccepted: false,
-        status: 'draft',
-        paymentDetails: {
-          method: 'upi',
-          upiId: '',
-          bank: { accountHolder: '', accountNumber: '', ifscCode: '', bankName: '' },
-        },
-        appliedAt: '2026-12-28',
-        updatedAt: '2026-12-28',
-        totalClicks: 0,
-        uniqueClicks: 0,
-        referredCustomers: 0,
-        totalConversions: 0,
-        eligibleSalesCount: 0,
-        eligibleSalesInr: 0,
-        pendingEarningsInr: 0,
-        availableEarningsInr: 0,
-        lifetimeCommissionInr: 0,
-        paidOutInr: 0,
-      };
-    }
-    return store.affiliates.find((a) => a.status === previewPersona) || null;
-  }, [previewPersona, userOwnAccount, store.affiliates, user?.email, user?.name, language]);
-
+  const activeAccount: AffiliateAccount | null = portal.account;
   const isApprovedActive = activeAccount?.status === 'approved';
   const effectiveOrigin = 'https://goppokahini.in';
 
@@ -194,11 +193,19 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
   );
 
   // Registration form state (NO payment or financial fields collected prior to approval)
-  const [regFullName, setRegFullName] = useState(user?.name || '');
-  const [regEmail, setRegEmail] = useState(user?.email || '');
-  const [regMobile, setRegMobile] = useState('');
-  const [regLanguage, setRegLanguage] = useState<Language>(language);
-  const [regSocial, setRegSocial] = useState('');
+  const [regFullName, setRegFullName] = useState(
+    () => readApplicationDraft()?.fullName || user?.name || '',
+  );
+  const [regEmail, setRegEmail] = useState(
+    () => readApplicationDraft()?.email || user?.email || '',
+  );
+  const [regMobile, setRegMobile] = useState(() => readApplicationDraft()?.mobile || '');
+  const [regLanguage, setRegLanguage] = useState<Language>(
+    () => readApplicationDraft()?.preferredLanguage || language,
+  );
+  const [regSocial, setRegSocial] = useState(
+    () => readApplicationDraft()?.socialDetails || '',
+  );
   const [regTerms, setRegTerms] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regNotice, setRegNotice] = useState<string | null>(null);
@@ -208,37 +215,57 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
     if (user?.name && !regFullName) setRegFullName(user.name);
   }, [user?.email, user?.name]);
 
-  useEffect(() => {
-    if (activeAccount && activeAccount.status === 'draft') {
-      setRegFullName(activeAccount.fullName);
-      setRegEmail(activeAccount.email);
-      setRegMobile(activeAccount.mobile);
-      setRegLanguage(activeAccount.preferredLanguage);
-      setRegSocial(activeAccount.socialDetails);
-    }
-  }, [activeAccount?.id, activeAccount?.status]);
-
   // Short link builder state
   const storyChoices = useMemo(() => getPublishedStoryChoices(stories), [stories]);
   const [selectedStoryId, setSelectedStoryId] = useState<string>('');
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const myStoryLinks = useMemo(() => {
-    if (!activeAccount) return [];
-    return store.shortLinks.filter((l) => l.affiliateRecordId === activeAccount.id);
-  }, [store.shortLinks, activeAccount]);
-
-  // Commission & withdrawal history for active affiliate
-  const myCommissions = useMemo(() => {
-    if (!activeAccount) return [];
-    return store.commissions.filter((c) => c.affiliateRecordId === activeAccount.id);
-  }, [store.commissions, activeAccount]);
-
-  const myWithdrawals = useMemo(() => {
-    if (!activeAccount) return [];
-    return store.withdrawals.filter((w) => w.affiliateRecordId === activeAccount.id);
-  }, [store.withdrawals, activeAccount]);
+  const myStoryLinks = portal.links;
+  const myCommissions = portal.commissions;
+  const myWithdrawals = portal.withdrawals;
+  const recentActivity = useMemo<AffiliateActivityItem[]>(() => {
+    const items: AffiliateActivityItem[] = [];
+    for (const c of portal.commissions.slice(0, 6)) {
+      const reversed = c.commissionStatus === 'reversed';
+      items.push({
+        id: `comm_${c.id}`,
+        type: reversed ? 'reversal' : 'conversion',
+        titleBn: reversed ? 'কমিশন বাতিল হয়েছে' : 'বিক্রয় কমিশন',
+        titleHi: reversed ? 'कमीशन रद्द हुआ' : 'बिक्री कमीशन',
+        detailBn: `${c.storyTitleBn}${c.orderRef ? ` · ${c.orderRef}` : ''}`,
+        detailHi: `${c.storyTitleHi}${c.orderRef ? ` · ${c.orderRef}` : ''}`,
+        amountLabel: `${reversed ? '-' : '+'}${formatInr(c.commissionAmountInr)}`,
+        timestamp: c.transactionDate,
+      });
+    }
+    for (const w of portal.withdrawals.slice(0, 4)) {
+      items.push({
+        id: `wd_${w.id}`,
+        type: 'withdrawal',
+        titleBn: 'উত্তোলনের অনুরোধ',
+        titleHi: 'निकासी अनुरोध',
+        detailBn: `${w.id} · ${w.destinationSummary || w.paymentMethod.toUpperCase()}`,
+        detailHi: `${w.id} · ${w.destinationSummary || w.paymentMethod.toUpperCase()}`,
+        amountLabel: `-${formatInr(w.amountInr)}`,
+        timestamp: w.requestedAt,
+      });
+    }
+    for (const l of portal.links.slice(0, 4)) {
+      items.push({
+        id: `link_${l.id}`,
+        type: 'link',
+        titleBn: 'রেফারেল লিংক তৈরি হয়েছে',
+        titleHi: 'रेफ़रल लिंक बना',
+        detailBn: `/r/${l.shortCode} · ${l.storyTitleBn}`,
+        detailHi: `/r/${l.shortCode} · ${l.storyTitleHi}`,
+        timestamp: l.createdAt,
+      });
+    }
+    return items
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 8);
+  }, [portal.commissions, portal.withdrawals, portal.links]);
 
   // Withdrawal form state (NO hardcoded minimum amount!)
   const [withdrawAmount, setWithdrawAmount] = useState('');
@@ -259,12 +286,15 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
 
   const startPaymentEdit = () => {
     if (!activeAccount) return;
-    setPayMethod(activeAccount.paymentDetails.method);
-    setPayUpi(activeAccount.paymentDetails.upiId);
-    setPayBankHolder(activeAccount.paymentDetails.bank.accountHolder);
-    setPayBankNum(activeAccount.paymentDetails.bank.accountNumber);
-    setPayBankIfsc(activeAccount.paymentDetails.bank.ifscCode);
-    setPayBankName(activeAccount.paymentDetails.bank.bankName);
+    const pd = activeAccount.paymentDetails;
+    setPayMethod(pd.method);
+    // The API returns masked UPI/account values. Keep them out of the form so a
+    // masked value can never be saved back as real payment details.
+    setPayUpi('');
+    setPayBankHolder(pd.bank.accountHolder);
+    setPayBankNum('');
+    setPayBankIfsc(pd.bank.ifscCode);
+    setPayBankName(pd.bank.bankName);
     setPayError(null);
     setPaySaved(false);
     setPayEditing(true);
@@ -283,6 +313,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
   const [profLang, setProfLang] = useState<Language>(language);
   const [profSocial, setProfSocial] = useState('');
   const [profileSaved, setProfileSaved] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   const startProfileEdit = () => {
     if (!activeAccount) return;
@@ -291,6 +322,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
     setProfLang(activeAccount.preferredLanguage);
     setProfSocial(activeAccount.socialDetails);
     setProfileSaved(false);
+    setProfileError(null);
     setProfileEditing(true);
   };
 
@@ -328,7 +360,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
     }
   };
 
-  const saveApplication = (targetStatus: 'draft' | 'pending') => {
+  const saveApplication = async (targetStatus: 'draft' | 'pending') => {
     setRegError(null);
     setRegNotice(null);
 
@@ -341,76 +373,105 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
     const email = regEmail.trim();
     const mobile = regMobile.replace(/\D/g, '');
 
-    if (targetStatus === 'pending') {
-      if (name.length < 2) {
-        setRegError(s.register.errors.fullNameRequired);
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        setRegError(s.register.errors.emailInvalid);
-        return;
-      }
-      if (mobile.length < 10) {
-        setRegError(s.register.errors.mobileInvalid);
-        return;
-      }
-      if (!regTerms) {
-        setRegError(s.register.errors.termsRequired);
-        return;
-      }
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    upsertApplicationInStore(
-      {
-        userEmail: user.email,
+    if (targetStatus === 'draft') {
+      saveApplicationDraft({
         fullName: name || user.name,
         email: email || user.email,
         mobile,
         preferredLanguage: regLanguage,
         socialDetails: regSocial.trim(),
-        termsAccepted: regTerms,
-        termsAcceptedAt: regTerms ? today : undefined,
-        status: targetStatus,
-        paymentDetails: userOwnAccount?.paymentDetails || {
-          method: 'upi',
-          upiId: '',
-          bank: {
-            accountHolder: '',
-            accountNumber: '',
-            ifscCode: '',
-            bankName: '',
-          },
-        },
-        appliedAt: today,
-        updatedAt: today,
-      },
-      userOwnAccount?.id,
-    );
-
-    setPreviewPersona('auto');
-    if (targetStatus === 'draft') {
+      });
       setRegNotice(s.register.draftSavedMsg);
-    } else {
+      return;
+    }
+
+    if (name.length < 2) {
+      setRegError(s.register.errors.fullNameRequired);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setRegError(s.register.errors.emailInvalid);
+      return;
+    }
+    if (mobile.length < 10) {
+      setRegError(s.register.errors.mobileInvalid);
+      return;
+    }
+    if (!regTerms) {
+      setRegError(s.register.errors.termsRequired);
+      return;
+    }
+    if (!authToken) {
+      setRegError(s.register.authRequiredBody);
+      return;
+    }
+
+    setActionBusy(true);
+    try {
+      const res = await applyAffiliate(authToken, {
+        fullName: name || user.name,
+        mobile,
+        preferredLanguage: regLanguage,
+        socialDetails: regSocial.trim(),
+        termsAccepted: regTerms,
+      });
+      if (!res.ok) {
+        if (res.status === 409) {
+          clearApplicationDraft();
+          await refreshPortal();
+          onTabChange('status');
+          return;
+        }
+        setRegError(
+          res.error ||
+            (language === 'hi' ? 'आवेदन सबमिट नहीं हो सका।' : 'আবেদন জমা করা যায়নি।'),
+        );
+        return;
+      }
+      clearApplicationDraft();
       setJustSubmitted(true);
+      await refreshPortal();
       onTabChange('status');
+    } finally {
+      setActionBusy(false);
     }
   };
 
-  const handleGenerateShortLink = () => {
+  const handleGenerateShortLink = async () => {
     setLinkNotice(null);
-    if (!activeAccount || activeAccount.status !== 'approved') return;
+    if (!activeAccount || activeAccount.status !== 'approved' || !authToken) return;
     const chosen = storyChoices.find((st) => st.id === selectedStoryId);
     if (!chosen) return;
-    const result = createShortLinkInStore(activeAccount, chosen);
-    setLinkNotice(result.created ? s.links.generatedMsg : s.links.alreadyExistsMsg);
+    if (portal.links.some((l) => l.storyId === chosen.id)) {
+      setLinkNotice(s.links.alreadyExistsMsg);
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await createAffiliateLink(authToken, chosen.id);
+      if (!res.ok) {
+        setLinkNotice(
+          res.error ||
+            (language === 'hi' ? 'लिंक नहीं बना।' : 'লিংক তৈরি হয়নি।'),
+        );
+        return;
+      }
+      await refreshPortal();
+      setLinkNotice(s.links.generatedMsg);
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handleWithdrawalSubmit = (e: React.FormEvent) => {
+  const handleWithdrawalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawError(null);
     setWithdrawNotice(null);
     if (!activeAccount || activeAccount.status !== 'approved') return;
+    if (!authToken) {
+      setWithdrawError(s.register.authRequiredBody);
+      return;
+    }
 
     const amount = roundInr(Number(withdrawAmount));
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -421,8 +482,12 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       setWithdrawError(s.withdraw.errors.exceedsAvailable);
       return;
     }
-    const adminMin = store.settings.minWithdrawalInr;
-    if (typeof adminMin === 'number' && adminMin > 0 && amount < adminMin) {
+    const adminMin = portal.settings.minWithdrawalInr;
+    if (adminMin === null) {
+      setWithdrawError(s.withdraw.minNotConfigured);
+      return;
+    }
+    if (adminMin > 0 && amount < adminMin) {
       setWithdrawError(`${s.withdraw.errors.belowAdminMin} ${formatInr(adminMin)}`);
       return;
     }
@@ -437,19 +502,25 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       return;
     }
 
-    submitWithdrawalInStore({
-      affiliateRecordId: activeAccount.id,
-      affiliateId: activeAccount.affiliateId,
-      affiliateName: activeAccount.fullName,
-      amountInr: amount,
-      paymentMethod: withdrawMethod,
-      destinationSummary: destination,
-    });
-    setWithdrawAmount('');
-    setWithdrawNotice(s.withdraw.successMsg);
+    setActionBusy(true);
+    try {
+      const res = await requestAffiliateWithdrawal(authToken, amount, withdrawMethod);
+      if (!res.ok) {
+        setWithdrawError(
+          res.error ||
+            (language === 'hi' ? 'निकासी अनुरोध विफल हुआ।' : 'উত্তোলনের অনুরোধ ব্যর্থ হয়েছে।'),
+        );
+        return;
+      }
+      setWithdrawAmount('');
+      setWithdrawNotice(s.withdraw.successMsg);
+      await refreshPortal();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handlePaymentDetailsSave = (e: React.FormEvent) => {
+  const handlePaymentDetailsSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeAccount) return;
     setPayError(null);
@@ -483,80 +554,95 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       setPayError(s.payments.errors.preferredMissing);
       return;
     }
+    if (!authToken) {
+      setPayError(s.register.authRequiredBody);
+      return;
+    }
 
-    updateAffiliateProfileInStore(activeAccount.id, {
-      fullName: activeAccount.fullName,
-      mobile: activeAccount.mobile,
-      preferredLanguage: activeAccount.preferredLanguage,
-      socialDetails: activeAccount.socialDetails,
-      paymentDetails: {
+    setActionBusy(true);
+    try {
+      const res = await saveAffiliatePaymentDetails(authToken, {
         method: payMethod,
         upiId: upiTrimmed,
-        bank: {
-          accountHolder: payBankHolder.trim(),
-          accountNumber: payBankNum.trim(),
-          ifscCode: payBankIfsc.trim().toUpperCase(),
-          bankName: payBankName.trim(),
-        },
-      },
-    });
-    setPayEditing(false);
-    setPaySaved(true);
+        accountHolderName: payBankHolder.trim(),
+        accountNumber: payBankNum.trim(),
+        ifscCode: payBankIfsc.trim().toUpperCase(),
+        bankName: payBankName.trim(),
+      });
+      if (!res.ok) {
+        setPayError(
+          res.error ||
+            (language === 'hi' ? 'भुगतान विवरण सहेजा नहीं गया।' : 'পেমেন্ট তথ্য সংরক্ষণ হয়নি।'),
+        );
+        return;
+      }
+      setPayEditing(false);
+      setPaySaved(true);
+      await refreshPortal();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handleClearUpi = () => {
-    if (!activeAccount) return;
-    const nextMethod: AffiliatePaymentMethod = activeAccount.paymentDetails.bank.accountNumber
-      ? 'bank'
-      : 'upi';
-    updateAffiliateProfileInStore(activeAccount.id, {
-      fullName: activeAccount.fullName,
-      mobile: activeAccount.mobile,
-      preferredLanguage: activeAccount.preferredLanguage,
-      socialDetails: activeAccount.socialDetails,
-      paymentDetails: {
-        method: nextMethod,
-        upiId: '',
-        bank: activeAccount.paymentDetails.bank,
-      },
-    });
-    setPayUpi('');
-    setPaySaved(true);
+  const clearPaymentDetailsScope = async (scope: 'upi' | 'bank') => {
+    if (!activeAccount || !authToken) return;
+    setActionBusy(true);
+    try {
+      const res = await clearAffiliatePaymentDetails(authToken, scope);
+      if (!res.ok) {
+        setPayError(
+          res.error ||
+            (language === 'hi' ? 'भुगतान विवरण हटाया नहीं गया।' : 'পেমেন্ট তথ্য মুছে ফেলা যায়নি।'),
+        );
+        return;
+      }
+      if (scope === 'upi') {
+        setPayUpi('');
+      } else {
+        setPayBankHolder('');
+        setPayBankNum('');
+        setPayBankIfsc('');
+        setPayBankName('');
+      }
+      setPaySaved(true);
+      await refreshPortal();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handleClearBank = () => {
-    if (!activeAccount) return;
-    const nextMethod: AffiliatePaymentMethod = activeAccount.paymentDetails.upiId ? 'upi' : 'bank';
-    updateAffiliateProfileInStore(activeAccount.id, {
-      fullName: activeAccount.fullName,
-      mobile: activeAccount.mobile,
-      preferredLanguage: activeAccount.preferredLanguage,
-      socialDetails: activeAccount.socialDetails,
-      paymentDetails: {
-        method: nextMethod,
-        upiId: activeAccount.paymentDetails.upiId,
-        bank: { accountHolder: '', accountNumber: '', ifscCode: '', bankName: '' },
-      },
-    });
-    setPayBankHolder('');
-    setPayBankNum('');
-    setPayBankIfsc('');
-    setPayBankName('');
-    setPaySaved(true);
-  };
+  const handleClearUpi = () => void clearPaymentDetailsScope('upi');
+  const handleClearBank = () => void clearPaymentDetailsScope('bank');
 
-  const handleProfileSave = (e: React.FormEvent) => {
+  const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeAccount) return;
-    updateAffiliateProfileInStore(activeAccount.id, {
-      fullName: profName.trim() || activeAccount.fullName,
-      mobile: profMobile.trim() || activeAccount.mobile,
-      preferredLanguage: profLang,
-      socialDetails: profSocial.trim(),
-      paymentDetails: activeAccount.paymentDetails,
-    });
-    setProfileEditing(false);
-    setProfileSaved(true);
+    if (!authToken) {
+      setProfileError(s.register.authRequiredBody);
+      return;
+    }
+    setProfileError(null);
+    setActionBusy(true);
+    try {
+      const res = await updateAffiliateProfile(authToken, {
+        fullName: profName.trim() || activeAccount.fullName,
+        mobile: profMobile.trim() || activeAccount.mobile,
+        preferredLanguage: profLang,
+        socialDetails: profSocial.trim(),
+      });
+      if (!res.ok) {
+        setProfileError(
+          res.error ||
+            (language === 'hi' ? 'प्रोफ़ाइल अपडेट नहीं हुई।' : 'প্রোফাইল আপডেট হয়নি।'),
+        );
+        return;
+      }
+      setProfileEditing(false);
+      setProfileSaved(true);
+      await refreshPortal();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const visibleTabs: Array<{ id: AffiliateSectionTab; label: string }> = isApprovedActive
@@ -585,7 +671,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-[#F2C94C]">
-            {s.common.commissionRateTag} · {store.settings.commissionRatePercent}%
+            {s.common.commissionRateTag} · {portal.settings.commissionRatePercent}%
           </p>
           <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-white [text-wrap:balance]">
             {s.brandTitle}
@@ -617,65 +703,22 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
         </div>
       </div>
 
-      {/* Clearly Labelled Demo Disclaimer & Preview State Switcher */}
-      <div className="rounded-xl bg-[#F2C94C]/[0.07] border border-[#F2C94C]/25 p-3.5 sm:px-4 space-y-3">
-        <div className="flex items-start gap-2.5 text-xs text-[#F7E3A0]">
-          <ShieldAlert className="h-4 w-4 text-[#F2C94C] shrink-0 mt-0.5" />
-          <span>{s.demoBanner}</span>
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl bg-red-500/10 border border-red-500/35 p-3.5 text-xs text-red-200"
+        >
+          {loadError}
         </div>
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#F2C94C]/15">
-          <span className="text-[11px] font-medium text-[#E5D7A6]">{s.previewModeLabel}</span>
-          {(
-            [
-              { id: 'public', label: s.previewModes.public },
-              { id: 'draft', label: s.previewModes.draft },
-              { id: 'pending', label: s.previewModes.pending },
-              { id: 'under_review', label: s.previewModes.under_review },
-              { id: 'approved', label: s.previewModes.approved },
-              { id: 'rejected', label: s.previewModes.rejected },
-              { id: 'suspended', label: s.previewModes.suspended },
-            ] as const
-          ).map((mode) => {
-            const isSelected =
-              previewPersona === mode.id ||
-              (previewPersona === 'auto' && mode.id === 'public' && !userOwnAccount) ||
-              (previewPersona === 'auto' && userOwnAccount?.status === mode.id);
-            return (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => {
-                  setPreviewPersona(mode.id);
-                  setJustSubmitted(false);
-                  if (mode.id === 'approved') onTabChange('dashboard');
-                  else if (mode.id === 'public') onTabChange('landing');
-                  else onTabChange('status');
-                }}
-                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                  isSelected
-                    ? 'bg-[#F2C94C] text-[#140B24] font-semibold'
-                    : 'bg-black/30 text-[#E5DCF5] hover:bg-black/50 border border-white/[0.1]'
-                }`}
-              >
-                {mode.label}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              resetAffiliateDemoStore();
-              setPreviewPersona('auto');
-              setJustSubmitted(false);
-              onTabChange('landing');
-            }}
-            className="ml-auto inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] text-[#E5DCF5] hover:text-white bg-white/[0.06] cursor-pointer"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>{s.previewReset}</span>
-          </button>
+      )}
+      {loadingPortal && (
+        <div
+          role="status"
+          className="rounded-xl bg-white/[0.04] border border-white/[0.08] p-3.5 text-xs text-[#C8BEE0]"
+        >
+          {language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
         </div>
-      </div>
+      )}
 
       {/* Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-white/[0.08] pb-1">
@@ -1188,7 +1231,12 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
               {s.dashboard.recentActivityTitle}
             </h3>
             <div className="divide-y divide-white/[0.06]">
-              {DEMO_ACTIVITY.map((item) => (
+              {recentActivity.length === 0 && (
+                <p className="py-6 text-sm text-[#BFB5D6]">
+                  {language === 'hi' ? 'अभी कोई गतिविधि नहीं है।' : 'এখনো কোনো কার্যক্রম নেই।'}
+                </p>
+              )}
+              {recentActivity.map((item) => (
                 <div
                   key={item.id}
                   className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
@@ -1736,8 +1784,8 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
                   <p className="text-[11px] text-[#C8BEE0] pt-1">
                     {s.withdraw.minPolicyLabel}:{' '}
                     <span className="font-mono-num font-semibold text-[#F2C94C]">
-                      {typeof store.settings.minWithdrawalInr === 'number'
-                        ? formatInr(store.settings.minWithdrawalInr)
+                      {typeof portal.settings.minWithdrawalInr === 'number'
+                        ? formatInr(portal.settings.minWithdrawalInr)
                         : s.withdraw.minNotConfigured}
                     </span>
                   </p>
@@ -1898,6 +1946,11 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
           {profileSaved && (
             <div role="status" className="px-4 py-3 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs sm:text-sm text-emerald-200">
               {s.profile.savedMsg}
+            </div>
+          )}
+          {profileError && (
+            <div role="alert" className="px-4 py-3 rounded-xl bg-red-500/12 border border-red-500/35 text-xs sm:text-sm text-red-200">
+              {profileError}
             </div>
           )}
 

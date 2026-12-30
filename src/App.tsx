@@ -2347,13 +2347,14 @@ export default function App() {
               />
             )}
 
-            {/* VIEW 4B: AFFILIATE PROGRAM PORTAL (FRONTEND DEMO) */}
+            {/* VIEW 4B: AFFILIATE PROGRAM PORTAL */}
             {activeRoute.view === 'affiliate' && (
               <AffiliatePortalView
                 language={language}
                 onChangeLanguage={handleLanguageChange}
                 stories={stories}
                 user={user}
+                authToken={authToken}
                 activeTab={activeRoute.tab || 'landing'}
                 onTabChange={(nextTab) =>
                   navigateTo({ view: 'affiliate', tab: nextTab })

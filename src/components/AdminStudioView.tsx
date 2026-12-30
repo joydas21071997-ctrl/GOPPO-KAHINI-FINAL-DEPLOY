@@ -6081,7 +6081,7 @@ service firebase.storage {
       })()}
 
       {effectiveTab === 'affiliate_management' && isOwnerAdmin && (
-        <AdminAffiliatePanel language={language} onChangeLanguage={onChangeLanguage} />
+        <AdminAffiliatePanel language={language} onChangeLanguage={onChangeLanguage} authToken={authToken} />
       )}
     </div>
   );

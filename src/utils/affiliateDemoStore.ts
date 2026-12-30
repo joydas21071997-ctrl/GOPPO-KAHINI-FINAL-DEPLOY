@@ -62,6 +62,11 @@ export function loadAffiliateDemoStore(): AffiliateDemoStoreState {
           typeof parsed.settings?.minWithdrawalInr === 'number'
             ? parsed.settings.minWithdrawalInr
             : null,
+        commissionClearanceDays:
+          typeof parsed.settings?.commissionClearanceDays === 'number' &&
+          parsed.settings.commissionClearanceDays > 0
+            ? Math.floor(parsed.settings.commissionClearanceDays)
+            : null,
       },
     };
   } catch {

@@ -14,6 +14,7 @@ export const DEFAULT_AFFILIATE_COMMISSION_RATE = 15;
 export const DEFAULT_AFFILIATE_SETTINGS: AffiliateSettings = {
   commissionRatePercent: DEFAULT_AFFILIATE_COMMISSION_RATE,
   minWithdrawalInr: null, // Never hardcoded; configurable by Admin only
+  commissionClearanceDays: null,
 };
 
 const BASE62_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';

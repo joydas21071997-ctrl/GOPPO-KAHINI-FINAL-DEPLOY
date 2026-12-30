@@ -1,15 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Search, ShieldAlert, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Search, X } from 'lucide-react';
 import { AFFILIATE_TRANSLATIONS } from '../i18n/affiliateTranslations';
 import { formatInr, maskBankAccountNumber, roundInr } from '../data/affiliateDemoData';
 import {
-  loadAffiliateDemoStore,
-  subscribeAffiliateDemoStore,
-  updateAffiliateSettingsInStore,
-  updateAffiliateStatusInStore,
-  updateWithdrawalStatusInStore,
-  type AffiliateDemoStoreState,
-} from '../utils/affiliateDemoStore';
+  clearAffiliateCommission,
+  emptyAffiliateSettings,
+  fetchAdminAffiliateData,
+  fetchAdminAffiliatePaymentDetails,
+  reviewAffiliateApplication,
+  reviewAffiliateWithdrawal,
+  updateAffiliateSettingsApi,
+  type AdminAffiliateData,
+} from '../services/affiliateApi';
 import type {
   AffiliateAccount,
   AffiliateStatus,
@@ -21,6 +23,7 @@ import type { Language } from '../types/content';
 interface AdminAffiliatePanelProps {
   language: Language;
   onChangeLanguage?: (lang: Language) => void;
+  authToken?: string | null;
 }
 
 const ADMIN_AFF_STATUS_COLOR: Record<AffiliateStatus, string> = {
@@ -50,9 +53,18 @@ const ADMIN_COM_STATUS_COLOR: Record<CommissionStatus, string> = {
 export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
   language,
   onChangeLanguage,
+  authToken = null,
 }) => {
   const s = AFFILIATE_TRANSLATIONS[language];
-  const [store, setStore] = useState<AffiliateDemoStoreState>(() => loadAffiliateDemoStore());
+  const [data, setData] = useState<AdminAffiliateData>(() => ({
+    accounts: [],
+    links: [],
+    commissions: [],
+    withdrawals: [],
+    settings: emptyAffiliateSettings(),
+  }));
+  const [loading, setLoading] = useState(true);
+  const [actionBusy, setActionBusy] = useState(false);
   const [subTab, setSubTab] = useState<
     'overview' | 'affiliates' | 'storyStats' | 'withdrawals' | 'commissions' | 'settings'
   >('overview');
@@ -61,28 +73,32 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAffiliate, setSelectedAffiliate] = useState<AffiliateAccount | null>(null);
   const [reasonNote, setReasonNote] = useState('');
-  const [rateInput, setRateInput] = useState(() =>
-    String(loadAffiliateDemoStore().settings.commissionRatePercent),
-  );
-  const [minWithdrawInput, setMinWithdrawInput] = useState(() => {
-    const val = loadAffiliateDemoStore().settings.minWithdrawalInr;
-    return typeof val === 'number' ? String(val) : '';
-  });
+  const [rateInput, setRateInput] = useState('15');
+  const [minWithdrawInput, setMinWithdrawInput] = useState('');
+  const [clearanceDaysInput, setClearanceDaysInput] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  const refreshAdmin = useCallback(async () => {
+    const { data: next, error } = await fetchAdminAffiliateData({ token: authToken, stories: [] });
+    setData(next);
+    setRateInput(String(next.settings.commissionRatePercent));
+    setMinWithdrawInput(
+      typeof next.settings.minWithdrawalInr === 'number'
+        ? String(next.settings.minWithdrawalInr)
+        : '',
+    );
+    setClearanceDaysInput(
+      typeof next.settings.commissionClearanceDays === 'number'
+        ? String(next.settings.commissionClearanceDays)
+        : '',
+    );
+    if (error) setFeedback({ kind: 'error', text: error });
+    setLoading(false);
+  }, [authToken]);
+
   useEffect(() => {
-    const refresh = () => {
-      const next = loadAffiliateDemoStore();
-      setStore(next);
-      setRateInput(String(next.settings.commissionRatePercent));
-      setMinWithdrawInput(
-        typeof next.settings.minWithdrawalInr === 'number'
-          ? String(next.settings.minWithdrawalInr)
-          : '',
-      );
-    };
-    return subscribeAffiliateDemoStore(refresh);
-  }, []);
+    void refreshAdmin();
+  }, [refreshAdmin]);
 
   const summary = useMemo(() => {
     let pendingQueue = 0;
@@ -90,7 +106,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
     let pendingLiability = 0;
     let availableLiability = 0;
     let totalPaidOut = 0;
-    for (const a of store.affiliates) {
+    for (const a of data.accounts) {
       if (a.status === 'pending' || a.status === 'under_review') pendingQueue += 1;
       eligibleSales += a.eligibleSalesInr;
       pendingLiability += a.pendingEarningsInr;
@@ -98,18 +114,18 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
       totalPaidOut += a.paidOutInr;
     }
     return {
-      totalAffiliates: store.affiliates.length,
+      totalAffiliates: data.accounts.length,
       pendingQueue,
       eligibleSales: roundInr(eligibleSales),
       pendingLiability: roundInr(pendingLiability),
       availableLiability: roundInr(availableLiability),
       totalPaidOut: roundInr(totalPaidOut),
     };
-  }, [store.affiliates]);
+  }, [data.accounts]);
 
   const filteredAffiliates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return store.affiliates.filter((a) => {
+    return data.accounts.filter((a) => {
       if (affStatusFilter !== 'all' && a.status !== affStatusFilter) return false;
       if (q) {
         return (
@@ -120,7 +136,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
       }
       return true;
     });
-  }, [store.affiliates, affStatusFilter, searchQuery]);
+  }, [data.accounts, affStatusFilter, searchQuery]);
 
   const storyStats = useMemo(() => {
     const map = new Map<
@@ -135,7 +151,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
         eligibleSales: number;
       }
     >();
-    for (const lnk of store.shortLinks) {
+    for (const lnk of data.links) {
       const existing = map.get(lnk.storyId);
       if (existing) {
         existing.linksCount += 1;
@@ -155,35 +171,127 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => b.totalClicks - a.totalClicks);
-  }, [store.shortLinks]);
+  }, [data.links]);
 
   const filteredWithdrawals = useMemo(() => {
-    if (wdStatusFilter === 'all') return store.withdrawals;
-    return store.withdrawals.filter((w) => w.status === wdStatusFilter);
-  }, [store.withdrawals, wdStatusFilter]);
+    if (wdStatusFilter === 'all') return data.withdrawals;
+    return data.withdrawals.filter((w) => w.status === wdStatusFilter);
+  }, [data.withdrawals, wdStatusFilter]);
 
-  const handleAffiliateAction = (id: string, nextStatus: AffiliateStatus, reason?: string) => {
-    updateAffiliateStatusInStore(id, nextStatus, reason);
-    setFeedback({
-      kind: 'success',
-      text: `${s.admin.actionUpdatedPrefix} ${id} → ${s.statuses[nextStatus]}`,
-    });
-    if (selectedAffiliate?.id === id) {
-      setSelectedAffiliate(null);
-      setReasonNote('');
+  const openAffiliateDetails = async (account: AffiliateAccount) => {
+    setSelectedAffiliate(account);
+    setReasonNote(account.statusReason || '');
+    if (!authToken || !account.affiliateId) return;
+    const res = await fetchAdminAffiliatePaymentDetails(authToken, account.affiliateId);
+    if (res.ok && res.paymentDetails) {
+      const details = res.paymentDetails;
+      setSelectedAffiliate((prev) =>
+        prev && prev.id === account.id ? { ...prev, paymentDetails: details } : prev,
+      );
     }
   };
 
-  const handleWithdrawalAction = (id: string, nextStatus: WithdrawalStatus) => {
-    updateWithdrawalStatusInStore(id, nextStatus);
-    setFeedback({
-      kind: 'success',
-      text: `${s.admin.actionUpdatedPrefix} ${id} → ${s.withdrawalStatuses[nextStatus]}`,
-    });
+  const handleAffiliateAction = async (
+    id: string,
+    nextStatus: AffiliateStatus,
+    reason?: string,
+  ) => {
+    if (!authToken) {
+      setFeedback({ kind: 'error', text: 'Admin authentication required.' });
+      return;
+    }
+    const current = data.accounts.find((a) => a.id === id);
+    let action: 'approve' | 'reject' | 'suspend' | 'reactivate' | 'under_review' | null = null;
+    if (nextStatus === 'approved') {
+      action = current?.status === 'suspended' ? 'reactivate' : 'approve';
+    } else if (nextStatus === 'rejected') {
+      action = 'reject';
+    } else if (nextStatus === 'suspended') {
+      action = 'suspend';
+    } else if (nextStatus === 'under_review') {
+      action = 'under_review';
+    }
+    if (!action) return;
+    setActionBusy(true);
+    try {
+      const res = await reviewAffiliateApplication(authToken, id, action, reason);
+      if (!res.ok) {
+        setFeedback({ kind: 'error', text: res.error || 'Action failed.' });
+        return;
+      }
+      setFeedback({
+        kind: 'success',
+        text: `${s.admin.actionUpdatedPrefix} ${id} → ${s.statuses[nextStatus]}`,
+      });
+      if (selectedAffiliate?.id === id) {
+        setSelectedAffiliate(null);
+        setReasonNote('');
+      }
+      await refreshAdmin();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleWithdrawalAction = async (id: string, nextStatus: WithdrawalStatus) => {
+    if (!authToken) {
+      setFeedback({ kind: 'error', text: 'Admin authentication required.' });
+      return;
+    }
+    const action =
+      nextStatus === 'approved'
+        ? 'approve'
+        : nextStatus === 'rejected'
+          ? 'reject'
+          : nextStatus === 'paid'
+            ? 'paid'
+            : null;
+    if (!action) return;
+    setActionBusy(true);
+    try {
+      const res = await reviewAffiliateWithdrawal(authToken, id, action);
+      if (!res.ok) {
+        setFeedback({ kind: 'error', text: res.error || 'Action failed.' });
+        return;
+      }
+      setFeedback({
+        kind: 'success',
+        text: `${s.admin.actionUpdatedPrefix} ${id} → ${s.withdrawalStatuses[nextStatus]}`,
+      });
+      await refreshAdmin();
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleClearCommission = async (commissionId: string) => {
+    if (!authToken) {
+      setFeedback({ kind: 'error', text: 'Admin authentication required.' });
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await clearAffiliateCommission(authToken, commissionId);
+      if (!res.ok) {
+        setFeedback({ kind: 'error', text: res.error || 'Commission could not be cleared.' });
+        return;
+      }
+      setFeedback({
+        kind: 'success',
+        text: language === 'hi' ? 'कमीशन क्लीयर हो गया।' : 'কমিশন ক্লিয়ার হয়েছে।',
+      });
+      await refreshAdmin();
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!authToken) {
+      setFeedback({ kind: 'error', text: 'Admin authentication required.' });
+      return;
+    }
     const rate = Number(rateInput);
     if (!Number.isFinite(rate) || rate < 1 || rate > 50) {
       setFeedback({ kind: 'error', text: s.admin.settings.rateError });
@@ -199,11 +307,38 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
       }
       parsedMin = roundInr(m);
     }
-    updateAffiliateSettingsInStore({
-      commissionRatePercent: roundInr(rate),
-      minWithdrawalInr: parsedMin,
-    });
-    setFeedback({ kind: 'success', text: s.admin.settings.savedMsg });
+    const trimmedClearance = clearanceDaysInput.trim();
+    let parsedClearanceDays: number | null = null;
+    if (trimmedClearance !== '') {
+      const d = Number(trimmedClearance);
+      if (!Number.isFinite(d) || d <= 0 || !Number.isInteger(d)) {
+        setFeedback({
+          kind: 'error',
+          text:
+            language === 'hi'
+              ? 'क्लीयरेंस दिन सकारात्मक पूर्णांक होने चाहिए।'
+              : 'ক্লিয়ারেন্স দিন ধনাত্মক পূর্ণসংখ্যা হতে হবে।',
+        });
+        return;
+      }
+      parsedClearanceDays = d;
+    }
+    setActionBusy(true);
+    try {
+      const res = await updateAffiliateSettingsApi(authToken, {
+        commissionRatePercent: roundInr(rate),
+        minWithdrawalInr: parsedMin,
+        commissionClearanceDays: parsedClearanceDays,
+      });
+      if (!res.ok) {
+        setFeedback({ kind: 'error', text: res.error || 'Settings could not be saved.' });
+        return;
+      }
+      setFeedback({ kind: 'success', text: s.admin.settings.savedMsg });
+      await refreshAdmin();
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const surfaceClass = 'rounded-2xl bg-[#120C1F]/95 border border-white/[0.08]';
@@ -241,10 +376,14 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
             </div>
           )}
         </div>
-        <div className="flex items-start gap-2.5 px-4 py-2.5 rounded-xl bg-[#F2C94C]/[0.08] border border-[#F2C94C]/25 text-xs text-[#F7E3A0]">
-          <ShieldAlert className="h-4 w-4 text-[#F2C94C] shrink-0 mt-0.5" />
-          <span>{s.admin.demoNote}</span>
-        </div>
+        {loading && (
+          <div
+            role="status"
+            className="px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-[#C8BEE0]"
+          >
+            {language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -272,9 +411,9 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
         {(
           [
             { id: 'overview', label: s.admin.tabs.overview },
-            { id: 'affiliates', label: `${s.admin.tabs.affiliates} (${store.affiliates.length})` },
+            { id: 'affiliates', label: `${s.admin.tabs.affiliates} (${data.accounts.length})` },
             { id: 'storyStats', label: s.admin.tabs.storyStats },
-            { id: 'withdrawals', label: `${s.admin.tabs.withdrawals} (${store.withdrawals.length})` },
+            { id: 'withdrawals', label: `${s.admin.tabs.withdrawals} (${data.withdrawals.length})` },
             { id: 'commissions', label: s.admin.tabs.commissions },
             { id: 'settings', label: s.admin.tabs.settings },
           ] as const
@@ -301,15 +440,15 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
             { label: s.admin.metrics.totalAffiliates, value: String(summary.totalAffiliates), color: 'text-white' },
             { label: s.admin.metrics.pendingQueue, value: String(summary.pendingQueue), color: 'text-[#F2C94C]' },
             { label: s.admin.metrics.eligibleSales, value: formatInr(summary.eligibleSales), color: 'text-[#C490FF]' },
-            { label: s.admin.metrics.commissionRate, value: `${store.settings.commissionRatePercent}%`, color: 'text-[#C490FF]' },
+            { label: s.admin.metrics.commissionRate, value: `${data.settings.commissionRatePercent}%`, color: 'text-[#C490FF]' },
             { label: s.admin.metrics.pendingLiability, value: formatInr(summary.pendingLiability), color: 'text-[#F2C94C]' },
             { label: s.admin.metrics.availableLiability, value: formatInr(summary.availableLiability), color: 'text-emerald-400' },
             { label: s.admin.metrics.totalPaidOut, value: formatInr(summary.totalPaidOut), color: 'text-white' },
             {
               label: s.admin.metrics.minWithdrawal,
               value:
-                typeof store.settings.minWithdrawalInr === 'number'
-                  ? formatInr(store.settings.minWithdrawalInr)
+                typeof data.settings.minWithdrawalInr === 'number'
+                  ? formatInr(data.settings.minWithdrawalInr)
                   : s.admin.notSet,
               color: 'text-[#F2C94C]',
             },
@@ -394,10 +533,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                setSelectedAffiliate(a);
-                                setReasonNote(a.statusReason || '');
-                              }}
+                              onClick={() => void openAffiliateDetails(a)}
                               className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white cursor-pointer whitespace-nowrap"
                             >
                               {s.admin.actions.viewDetails}
@@ -560,15 +696,6 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                         <td className="py-3.5 px-4">
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {w.status === 'pending' && (
-                              <button
-                                type="button"
-                                onClick={() => handleWithdrawalAction(w.id, 'under_review')}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#8B2EFF]/25 hover:bg-[#8B2EFF]/40 border border-[#8B2EFF]/40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
-                              >
-                                {s.admin.actions.underReview}
-                              </button>
-                            )}
-                            {(w.status === 'pending' || w.status === 'under_review') && (
                               <>
                                 <button
                                   type="button"
@@ -621,10 +748,13 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                   <th className="py-3 px-4 font-medium">{s.commissions.cols.date}</th>
                   <th className="py-3 px-4 font-medium">{s.commissions.cols.commissionStatus}</th>
                   <th className="py-3 px-4 font-medium">{s.commissions.cols.refundStatus}</th>
+                  <th className="py-3 px-4 font-medium text-right">
+                    {language === 'hi' ? 'कार्रवाई' : 'অ্যাকশন'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06]">
-                {store.commissions.map((c) => (
+                {data.commissions.map((c) => (
                   <tr key={c.id} className="hover:bg-white/[0.025]">
                     <td className="py-3.5 px-4 font-medium text-white">
                       {language === 'hi' ? c.storyTitleHi : c.storyTitleBn}
@@ -646,6 +776,18 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                     </td>
                     <td className="py-3.5 px-4 text-xs text-[#BFB5D6]">
                       {s.refundStatuses[c.refundStatus]}
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      {c.commissionStatus === 'pending' && c.refundStatus !== 'reversed' && (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void handleClearCommission(c.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-xs font-semibold text-emerald-200 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                        >
+                          {language === 'hi' ? 'कमीशन क्लियर करें' : 'কমিশন ক্লিয়ার করুন'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -707,9 +849,33 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
             <p className="text-[11px] text-[#9689B3]">{s.admin.settings.minWithdrawHint}</p>
           </div>
 
+          <div className="space-y-1.5">
+            <label htmlFor="admin-clearance-days" className="block text-xs font-medium text-[#D6CDEA]">
+              {language === 'hi'
+                ? 'कमीशन क्लीयरेंस दिन (खाली = केवल मैनुअल क्लीयरेंस)'
+                : 'কমিশন ক্লিয়ারেন্স দিন (খালি = শুধু ম্যানুয়াল ক্লিয়ারেন্স)'}
+            </label>
+            <input
+              id="admin-clearance-days"
+              type="number"
+              min="1"
+              step="1"
+              value={clearanceDaysInput}
+              onChange={(e) => setClearanceDaysInput(e.target.value)}
+              placeholder={language === 'hi' ? 'जैसे 7' : 'যেমন 7'}
+              className="w-full max-w-[220px] h-11 px-3.5 rounded-xl bg-[#0B0712] border border-white/[0.12] text-sm font-mono-num text-white placeholder:text-white/35 focus:outline-none focus:border-[#8B2EFF]"
+            />
+            <p className="text-[11px] text-[#9689B3]">
+              {language === 'hi'
+                ? 'बिज़नेस द्वारा स्वीकृत अवधि तय होने तक खाली रखें। डिफ़ॉल्ट नीति: कोई स्वतः क्लीयरेंस नहीं।'
+                : 'ব্যবসায়িকভাবে অনুমোদিত সময়সীমা ঠিক না হওয়া পর্যন্ত খালি রাখুন। ডিফল্ট নীতি: কোনো স্বয়ংক্রিয় ক্লিয়ারেন্স নেই।'}
+            </p>
+          </div>
+
           <button
             type="submit"
-            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9A47FF] hover:to-[#6A24DE] text-white text-sm font-semibold cursor-pointer"
+            disabled={actionBusy}
+            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9A47FF] hover:to-[#6A24DE] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
           >
             {s.admin.actions.saveSettings}
           </button>

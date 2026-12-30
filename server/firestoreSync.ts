@@ -770,3 +770,84 @@ export async function fetchPlatformSettingsFromFirestoreRest(): Promise<{
     clearTimeout(timer);
   }
 }
+
+// ==================== AFFILIATE SYNC FUNCTIONS ====================
+
+export async function syncAffiliateApplicationToFirestoreRest(
+  application: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (application?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateApplications/${encodeURIComponent(safeId)}`, application, preferredBearer);
+}
+
+export async function syncAffiliateToFirestoreRest(
+  affiliate: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (affiliate?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliates/${encodeURIComponent(safeId)}`, affiliate, preferredBearer);
+}
+
+export async function syncAffiliateLinkToFirestoreRest(
+  link: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (link?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateLinks/${encodeURIComponent(safeId)}`, link, preferredBearer);
+}
+
+export async function syncAffiliateClickToFirestoreRest(
+  click: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (click?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateClicks/${encodeURIComponent(safeId)}`, click, preferredBearer);
+}
+
+export async function syncAffiliateAttributionToFirestoreRest(
+  attribution: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (attribution?.customerId || attribution?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateAttributions/${encodeURIComponent(safeId)}`, attribution, preferredBearer);
+}
+
+export async function syncAffiliateCommissionToFirestoreRest(
+  commission: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (commission?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateCommissions/${encodeURIComponent(safeId)}`, commission, preferredBearer);
+}
+
+export async function syncAffiliateWithdrawalToFirestoreRest(
+  withdrawal: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (withdrawal?.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliateWithdrawals/${encodeURIComponent(safeId)}`, withdrawal, preferredBearer);
+}
+
+export async function syncAffiliateSettingsToFirestoreRest(
+  settings: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  return patchDoc('affiliateSettings/default', settings, preferredBearer);
+}
+
+export async function syncAffiliatePaymentDetailsToFirestoreRest(
+  paymentDetails: any,
+  preferredBearer?: string,
+): Promise<boolean> {
+  const safeId = (paymentDetails?.affiliateId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!safeId) return false;
+  return patchDoc(`affiliatePaymentDetails/${encodeURIComponent(safeId)}`, paymentDetails, preferredBearer);
+}

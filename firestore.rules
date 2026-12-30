@@ -500,5 +500,68 @@ service cloud.firestore {
         );
       allow delete: if isValidId(commentId) && (isAdmin() || (isVerifiedUser() && isOwner(existing().userId)));
     }
+
+    // Affiliate Applications: read by owner/admin; writes by server/admin only
+    match /affiliateApplications/{appId} {
+      allow get: if isValidId(appId) && (isOwner(resource.data.userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Affiliates: read by owner/admin; writes by server/admin only
+    match /affiliates/{affiliateId} {
+      allow get: if isValidId(affiliateId) && (isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Links: read by owner/admin; writes by server/admin only
+    match /affiliateLinks/{linkId} {
+      allow get: if isValidId(linkId) && (isSignedIn() && (resource.data.affiliateId == request.auth.uid || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.affiliateId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Clicks: read by admin only; writes by server only
+    match /affiliateClicks/{clickId} {
+      allow get: if isValidId(clickId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Attributions: read by owner/admin; writes by server only
+    match /affiliateAttributions/{attrId} {
+      allow get: if isValidId(attrId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Commissions: read by owner/admin; writes by server only
+    match /affiliateCommissions/{commissionId} {
+      allow get: if isValidId(commissionId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || resource.data.affiliateId == request.auth.uid || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.customerId == request.auth.uid || resource.data.affiliateId == request.auth.uid));
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Withdrawals: read by owner/admin; writes by server only
+    match /affiliateWithdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && (isSignedIn() && (resource.data.affiliateId == request.auth.uid || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.affiliateId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Affiliate Settings: read by all signed-in; writes by admin only
+    match /affiliateSettings/{settingId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Affiliate Payment Details: private, owner-only read/write; server/admin writes only
+    match /affiliatePaymentDetails/{affiliateId} {
+      allow get: if isValidId(affiliateId) && isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
   }
 }

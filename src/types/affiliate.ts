@@ -135,6 +135,7 @@ export interface AffiliateActivityItem {
 export interface AffiliateSettings {
   commissionRatePercent: number;
   minWithdrawalInr: number | null; // Null = not configured yet (never hardcoded)
+  commissionClearanceDays: number | null; // Null/0 = automatic clearance disabled (manual admin clearance only)
 }
 
 export interface AffiliateMetricsSummary {
