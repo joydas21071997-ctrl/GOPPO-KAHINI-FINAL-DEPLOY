@@ -598,28 +598,23 @@ async function runPrerender() {
   }
 
   const mergedById = new Map<string, StoryItem>();
+  // Always seed the catalog with the bundled seed stories so production builds
+  // (which lack the local .goppo-data state) still prerender every story.
+  for (const s of INITIAL_STORIES) {
+    if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+      mergedById.set(s.id, s);
+    }
+  }
   if (localStories !== null) {
     for (const s of localStories) {
       if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
         mergedById.set(s.id, s);
       }
     }
-    for (const s of firestoreStories) {
-      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
-        mergedById.set(s.id, s);
-      }
-    }
-  } else if (firestoreStories.length > 0) {
-    for (const s of firestoreStories) {
-      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
-        mergedById.set(s.id, s);
-      }
-    }
-  } else {
-    for (const s of INITIAL_STORIES) {
-      if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
-        mergedById.set(s.id, s);
-      }
+  }
+  for (const s of firestoreStories) {
+    if (s.publicationStatus === 'published' && !deletedIds.has(s.id)) {
+      mergedById.set(s.id, s);
     }
   }
 
