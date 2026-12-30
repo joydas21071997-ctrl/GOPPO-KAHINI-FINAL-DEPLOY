@@ -168,7 +168,7 @@ jobs:
             exit 1
           fi
           if [ -z "$CLOUD_RUN_RUNTIME_SA" ]; then
-            echo "Missing variable/secret: GCP_CLOUD_RUN_RUNTIME_SA (must have roles/datastore.user and roles/secretmanager.secretAccessor)" >&2
+            echo "Missing variable/secret: GCP_CLOUD_RUN_RUNTIME_SA (must have roles/datastore.user and per-secret roles/secretmanager.secretAccessor)" >&2
             exit 1
           fi
           if [ "$GCP_REGION" != "asia-southeast1" ]; then
@@ -254,16 +254,47 @@ jobs:
         run: |
           set -euo pipefail
           if POLICY="$(gcloud projects get-iam-policy "$GCP_PROJECT_ID" --flatten='bindings[].members' --filter="bindings.members:serviceAccount:${CLOUD_RUN_RUNTIME_SA}" --format='value(bindings.role)' 2>/dev/null)"; then
-            for ROLE in roles/datastore.user roles/secretmanager.secretAccessor; do
-              if echo "$POLICY" | grep -qx "$ROLE"; then
-                echo "IAM check ${ROLE}: PRESENT"
-              else
-                echo "IAM check ${ROLE}: MISSING on ${CLOUD_RUN_RUNTIME_SA}" >&2
-                exit 1
-              fi
-            done
+            if echo "$POLICY" | grep -qx "roles/datastore.user"; then
+              echo "IAM check roles/datastore.user: PRESENT"
+            else
+              echo "IAM check roles/datastore.user: MISSING on ${CLOUD_RUN_RUNTIME_SA}" >&2
+              exit 1
+            fi
           else
-            echo "Note: Deployer account cannot read project IAM policy. Confirm manually that ${CLOUD_RUN_RUNTIME_SA} has roles/datastore.user and roles/secretmanager.secretAccessor."
+            echo "Note: Deployer account cannot read project IAM policy. Confirm manually that ${CLOUD_RUN_RUNTIME_SA} has roles/datastore.user."
+          fi
+
+      - name: Verify Secret-Level IAM for Runtime Service Account
+        run: |
+          set -euo pipefail
+          RUNTIME_SA="${CLOUD_RUN_RUNTIME_SA}"
+          REQUIRED_SECRETS="CASHFREE_APP_ID CASHFREE_SECRET_KEY MEDIA_SIGNING_SECRET AFFILIATE_PAYMENT_ENCRYPTION_KEY"
+          OPTIONAL_SECRETS="CASHFREE_WEBHOOK_SECRET GEMINI_API_KEY"
+          MISSING_IAM=0
+          for SECRET_NAME in ${REQUIRED_SECRETS} ${OPTIONAL_SECRETS}; do
+            if ! gcloud secrets describe "$SECRET_NAME" --project="$GCP_PROJECT_ID" --format="value(name)" >/dev/null 2>&1; then
+              echo "Secret ${SECRET_NAME}: not present (skipped)"
+              continue
+            fi
+            echo "Inspect check ${SECRET_NAME}: deployer can describe (viewer or above)"
+            if POLICY="$(gcloud secrets get-iam-policy "$SECRET_NAME" --project="$GCP_PROJECT_ID" --flatten='bindings[].members' --filter="bindings.members:serviceAccount:${RUNTIME_SA}" --format='value(bindings.role)' 2>/dev/null)"; then
+              if echo "$POLICY" | grep -qx "roles/secretmanager.secretAccessor"; then
+                echo "Secret-level IAM ${SECRET_NAME}: runtime has secretAccessor"
+              else
+                if echo "${REQUIRED_SECRETS}" | grep -qw "$SECRET_NAME"; then
+                  echo "Secret-level IAM ${SECRET_NAME}: MISSING secretAccessor on ${RUNTIME_SA}" >&2
+                  MISSING_IAM=1
+                else
+                  echo "Secret-level IAM ${SECRET_NAME}: MISSING secretAccessor on ${RUNTIME_SA} (optional secret)"
+                fi
+              fi
+            else
+              echo "Note: cannot read IAM policy for ${SECRET_NAME} (deployer lacks permission). Confirm manually that ${RUNTIME_SA} has roles/secretmanager.secretAccessor on ${SECRET_NAME}."
+            fi
+          done
+          if [ "$MISSING_IAM" -ne 0 ]; then
+            echo "One or more required secrets are missing runtime secretAccessor binding." >&2
+            exit 1
           fi
 
       - name: Configure Docker for Artifact Registry
