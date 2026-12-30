@@ -38,9 +38,18 @@ export function getAffiliateAdminFirestore(): AdminFirestore | null {
   if (!cachedAdminApp) return null;
   const { databaseId } = getFirebaseRuntimeConfig();
   try {
-    return databaseId && databaseId !== '(default)'
-      ? getFirestore(cachedAdminApp, databaseId)
-      : getFirestore(cachedAdminApp);
+    const db =
+      databaseId && databaseId !== '(default)'
+        ? getFirestore(cachedAdminApp, databaseId)
+        : getFirestore(cachedAdminApp);
+    // Affiliate models carry optional fields (phone, upiId, bankDetails, ...).
+    // Without this setting the Admin SDK rejects writes that contain undefined.
+    try {
+      db.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Settings are immutable after the client starts; first call configures them.
+    }
+    return db;
   } catch {
     return null;
   }
@@ -143,41 +152,87 @@ export async function deleteAffiliateDoc(collection: string, docId: string): Pro
   }
 }
 
+const DEV_FALLBACK_ENCRYPTION_KEY = 'dev-fallback-key-change-in-production-32b';
+let cachedAffiliateEncryptionKey: string | null = null;
+
+async function accessSecretVersionFromManager(projectId: string, secretName: string): Promise<string> {
+  const credential = applicationDefault();
+  const accessToken = await credential.getAccessToken();
+  if (!accessToken?.access_token) {
+    throw new Error('Unable to obtain Google Cloud access token');
+  }
+  const url =
+    `https://secretmanager.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/secrets/${encodeURIComponent(secretName)}/versions/latest:access`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken.access_token}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Secret Manager returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as any;
+  const base64Payload = data?.payload?.data;
+  if (!base64Payload) throw new Error('Secret payload is empty');
+  const decoded = Buffer.from(base64Payload, 'base64').toString('utf8').trim();
+  if (!decoded) throw new Error('Secret payload is empty');
+  return decoded;
+}
+
 export async function getAffiliateEncryptionKey(): Promise<string> {
-  const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
-  
-  // Try Google Secret Manager first (production)
+  const isProduction = isProductionRuntime();
+  const projectId =
+    process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || getFirebaseRuntimeConfig().projectId;
+
+  // Optional direct Secret Manager access (no extra SDK dependency; uses Admin ADC).
   if (process.env.GOPPO_USE_SECRET_MANAGER === 'true') {
-    try {
-      const { SecretManagerServiceClient } = await import('@google-cloud/secret-manager' as any);
-      const client = new SecretManagerServiceClient();
-      const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
-      if (projectId) {
-        const name = `projects/${projectId}/secrets/AFFILIATE_PAYMENT_ENCRYPTION_KEY/versions/latest`;
-        const [version] = await client.accessSecretVersion({ name });
-        const payload = version.payload?.data?.toString();
-        if (payload) return payload;
+    if (!projectId) {
+      if (isProduction) throw new Error('GCP project ID is required for Secret Manager access');
+    } else {
+      try {
+        const key = await accessSecretVersionFromManager(projectId, 'AFFILIATE_PAYMENT_ENCRYPTION_KEY');
+        if (key) return key;
+      } catch (err) {
+        if (isProduction) {
+          throw new Error(
+            'Secret Manager unavailable in production: ' + (err instanceof Error ? err.message : String(err)),
+          );
+        }
       }
-    } catch (err) {
-      // In production, fail closed - do not fall back to dev key
-      if (isProduction) {
-        throw new Error('Secret Manager unavailable in production: ' + (err instanceof Error ? err.message : String(err)));
-      }
-      // In dev, fall through to env var
     }
   }
-  
-  // In production without Secret Manager, require env var (no dev fallback)
+
+  const envKey = (process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || '').trim();
+  if (envKey && envKey !== DEV_FALLBACK_ENCRYPTION_KEY) return envKey;
+
   if (isProduction) {
-    const envKey = process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY;
-    if (!envKey || envKey === 'dev-fallback-key-change-in-production-32b') {
-      throw new Error('AFFILIATE_PAYMENT_ENCRYPTION_KEY not configured in production');
-    }
-    return envKey;
+    throw new Error('AFFILIATE_PAYMENT_ENCRYPTION_KEY not configured in production');
   }
-  
-  // Dev fallback
-  return process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || 'dev-fallback-key-change-in-production-32b';
+  return DEV_FALLBACK_ENCRYPTION_KEY;
+}
+
+/** Resolve and cache the encryption key before the server starts accepting requests. */
+export async function initAffiliateEncryptionKey(): Promise<void> {
+  const key = await getAffiliateEncryptionKey();
+  if (!key || key.length < 16) {
+    throw new Error('AFFILIATE_PAYMENT_ENCRYPTION_KEY is missing or too short');
+  }
+  if (isProductionRuntime() && key === DEV_FALLBACK_ENCRYPTION_KEY) {
+    throw new Error('Dev fallback encryption key is not allowed in production');
+  }
+  cachedAffiliateEncryptionKey = key;
+}
+
+/** Synchronous accessor for request handlers; fails closed in production. */
+export function getAffiliateEncryptionKeySync(): string {
+  const envKey = (process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || '').trim();
+  if (envKey && envKey !== DEV_FALLBACK_ENCRYPTION_KEY) return envKey;
+  if (cachedAffiliateEncryptionKey && cachedAffiliateEncryptionKey !== DEV_FALLBACK_ENCRYPTION_KEY) {
+    return cachedAffiliateEncryptionKey;
+  }
+  if (isProductionRuntime()) {
+    throw new Error('AFFILIATE_PAYMENT_ENCRYPTION_KEY not configured in production');
+  }
+  return DEV_FALLBACK_ENCRYPTION_KEY;
 }
 
 export async function runAffiliateTransaction<T>(
@@ -195,6 +250,170 @@ export async function runAffiliateTransaction<T>(
 
 export function isProductionRuntime(): boolean {
   return process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+}
+
+/** Atomically persist multiple affiliate documents in one batch. */
+export async function saveAffiliateDocsAtomically(
+  writes: Array<{ collection: string; docId: string; data: any; merge?: boolean }>,
+): Promise<boolean> {
+  const db = getAffiliateAdminFirestore();
+  if (!db) return false;
+  try {
+    const batch = db.batch();
+    for (const item of writes) {
+      batch.set(db.collection(item.collection).doc(item.docId), item.data, {
+        merge: item.merge !== false,
+      });
+    }
+    await batch.commit();
+    return true;
+  } catch (err) {
+    console.error('[AffiliateFirestore] Batch save failed:', err);
+    return false;
+  }
+}
+
+/**
+ * Atomically create an affiliate application, rejecting duplicates for the same
+ * user or Firebase UID across all instances.
+ */
+export async function createAffiliateApplicationTx(input: {
+  application: any;
+  userId: string;
+  firebaseUid: string;
+}): Promise<{ ok: boolean; created: boolean; reason?: string }> {
+  const db = getAffiliateAdminFirestore();
+  if (!db) return { ok: false, created: false, reason: 'FIRESTORE_UNAVAILABLE' };
+  try {
+    return await db.runTransaction(async (tx) => {
+      const appsRef = db.collection('affiliateApplications');
+      // Deterministic application document also acts as a write-conflict lock
+      // for concurrent submissions by the same user.
+      const appRef = appsRef.doc(input.application.id);
+      const existingDoc = await tx.get(appRef);
+      if (existingDoc.exists) return { ok: true, created: false, reason: 'ALREADY_EXISTS' };
+      const byUser = await tx.get(appsRef.where('userId', '==', input.userId).limit(1));
+      if (!byUser.empty) return { ok: true, created: false, reason: 'ALREADY_EXISTS' };
+      if (input.firebaseUid && input.firebaseUid !== input.userId) {
+        const byUid = await tx.get(
+          appsRef.where('firebaseUid', '==', input.firebaseUid).limit(1),
+        );
+        if (!byUid.empty) return { ok: true, created: false, reason: 'ALREADY_EXISTS' };
+      }
+      const affSnap = await tx.get(
+        db.collection('affiliates').where('userId', '==', input.userId).limit(1),
+      );
+      if (!affSnap.empty) return { ok: true, created: false, reason: 'ALREADY_AFFILIATE' };
+      tx.set(appsRef.doc(input.application.id), input.application);
+      return { ok: true, created: true };
+    });
+  } catch (err) {
+    console.error('[AffiliateFirestore] createAffiliateApplicationTx failed:', err);
+    return { ok: false, created: false, reason: 'TRANSACTION_FAILED' };
+  }
+}
+
+/**
+ * Atomically review an application and update/create the linked affiliate.
+ * Prevents duplicate approval creating a second affiliate record.
+ */
+export async function reviewAffiliateApplicationTx(input: {
+  applicationId: string;
+  applicationPatch: any;
+  affiliateWrites?: Array<{ affiliateId: string; data: any; createOnly?: boolean }>;
+  action: string;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const db = getAffiliateAdminFirestore();
+  if (!db) return { ok: false, reason: 'FIRESTORE_UNAVAILABLE' };
+  try {
+    return await db.runTransaction(async (tx) => {
+      const appRef = db.collection('affiliateApplications').doc(input.applicationId);
+      const snap = await tx.get(appRef);
+      if (!snap.exists) return { ok: false, reason: 'NOT_FOUND' };
+      const current = snap.data() as any;
+      if (input.action === 'approve' && current?.status === 'approved') {
+        return { ok: false, reason: 'ALREADY_APPROVED' };
+      }
+      const writes = input.affiliateWrites || [];
+      for (const write of writes) {
+        if (write.createOnly) {
+          const existing = await tx.get(db.collection('affiliates').doc(write.affiliateId));
+          if (existing.exists) return { ok: false, reason: 'AFFILIATE_ALREADY_EXISTS' };
+        }
+      }
+      tx.set(appRef, input.applicationPatch, { merge: true });
+      for (const write of writes) {
+        tx.set(db.collection('affiliates').doc(write.affiliateId), write.data, { merge: true });
+      }
+      return { ok: true };
+    });
+  } catch (err) {
+    console.error('[AffiliateFirestore] reviewAffiliateApplicationTx failed:', err);
+    return { ok: false, reason: 'TRANSACTION_FAILED' };
+  }
+}
+
+/**
+ * Atomically record the first valid attribution for a customer. Later attempts
+ * return ALREADY_ATTRIBUTED and never overwrite the first valid attribution.
+ */
+export async function createAttributionTx(input: {
+  customerId: string;
+  affiliateId: string;
+  attribution: any;
+}): Promise<{ ok: boolean; created: boolean; reason?: string }> {
+  const db = getAffiliateAdminFirestore();
+  if (!db) return { ok: false, created: false, reason: 'FIRESTORE_UNAVAILABLE' };
+  try {
+    return await db.runTransaction(async (tx) => {
+      const mapRef = db.collection('affiliateAttributions').doc(`customer_${input.customerId}`);
+      const existing = await tx.get(mapRef);
+      if (existing.exists) return { ok: true, created: false, reason: 'ALREADY_ATTRIBUTED' };
+      tx.set(db.collection('affiliateAttributions').doc(input.attribution.id), input.attribution);
+      tx.set(mapRef, {
+        customerId: input.customerId,
+        affiliateId: input.affiliateId,
+      });
+      return { ok: true, created: true };
+    });
+  } catch (err) {
+    console.error('[AffiliateFirestore] createAttributionTx failed:', err);
+    return { ok: false, created: false, reason: 'TRANSACTION_FAILED' };
+  }
+}
+
+/** Atomically record a referral click and increment link/affiliate counters. */
+export async function recordAffiliateClickAtomic(input: {
+  click: any;
+  linkId: string;
+  affiliateId: string;
+  now: string;
+}): Promise<boolean> {
+  const db = getAffiliateAdminFirestore();
+  if (!db) return false;
+  try {
+    const batch = db.batch();
+    batch.set(db.collection('affiliateClicks').doc(input.click.id), input.click);
+    batch.set(
+      db.collection('affiliateLinks').doc(input.linkId),
+      {
+        clicks: FieldValue.increment(1),
+        uniqueClicks: FieldValue.increment(1),
+        updatedAt: input.now,
+      },
+      { merge: true },
+    );
+    batch.set(
+      db.collection('affiliates').doc(input.affiliateId),
+      { totalClicks: FieldValue.increment(1), updatedAt: input.now },
+      { merge: true },
+    );
+    await batch.commit();
+    return true;
+  } catch (err) {
+    console.error('[AffiliateFirestore] recordAffiliateClickAtomic failed:', err);
+    return false;
+  }
 }
 
 /**
@@ -273,6 +492,14 @@ export async function createWithdrawalTx(input: {
   if (!db) return { ok: false, reason: 'FIRESTORE_UNAVAILABLE' };
   try {
     return await db.runTransaction(async (tx) => {
+      // Read and write the affiliate document inside the transaction. This is
+      // a per-affiliate lock: two concurrent withdrawal requests conflict on
+      // this document, so Firestore retries one and the retry sees the pending
+      // withdrawal instead of both spending the same balance.
+      const affRef = db.collection('affiliates').doc(input.affiliateId);
+      const affSnap = await tx.get(affRef);
+      if (!affSnap.exists) return { ok: false, reason: 'AFFILIATE_NOT_FOUND' };
+
       const commSnap = await tx.get(
         db
           .collection('affiliateCommissions')
@@ -305,6 +532,14 @@ export async function createWithdrawalTx(input: {
       if (available <= 0 || input.amount > available) return { ok: false, reason: 'INSUFFICIENT_BALANCE' };
       if (hasPending) return { ok: false, reason: 'PENDING_WITHDRAWAL_EXISTS' };
       tx.set(db.collection('affiliateWithdrawals').doc(input.withdrawal.id), input.withdrawal);
+      tx.set(
+        affRef,
+        {
+          lastWithdrawalRequestAt: input.withdrawal.requestedAt || input.withdrawal.createdAt,
+          updatedAt: input.withdrawal.updatedAt || input.withdrawal.requestedAt,
+        },
+        { merge: true },
+      );
       return { ok: true };
     });
   } catch (err) {
@@ -367,6 +602,12 @@ export async function reverseCommissionTx(input: {
       }
       const now = new Date().toISOString();
       const history = Array.isArray(commission.statusHistory) ? commission.statusHistory : [];
+      // All reads must happen before any writes inside a Firestore transaction.
+      const affRef = commission.affiliateId
+        ? db.collection('affiliates').doc(commission.affiliateId)
+        : null;
+      const affSnap = affRef ? await tx.get(affRef) : null;
+
       tx.set(
         commDoc.ref,
         {
@@ -383,24 +624,20 @@ export async function reverseCommissionTx(input: {
         },
         { merge: true },
       );
-      if (commission.affiliateId) {
-        const affRef = db.collection('affiliates').doc(commission.affiliateId);
-        const affSnap = await tx.get(affRef);
-        if (affSnap.exists) {
-          const aff = affSnap.data() as any;
-          const amount = Number(commission.commissionAmount || 0);
-          const patch: Record<string, any> = {
-            totalCommissionEarned: FieldValue.increment(-amount),
-            updatedAt: now,
-          };
-          if (commission.status === 'available') {
-            patch.totalCommissionAvailable = FieldValue.increment(-amount);
-          } else if (commission.status === 'pending') {
-            patch.totalCommissionPending = FieldValue.increment(-amount);
-          }
-          if (aff && aff.status) patch.status = aff.status;
-          tx.set(affRef, patch, { merge: true });
+      if (affRef && affSnap?.exists) {
+        const aff = affSnap.data() as any;
+        const amount = Number(commission.commissionAmount || 0);
+        const patch: Record<string, any> = {
+          totalCommissionEarned: FieldValue.increment(-amount),
+          updatedAt: now,
+        };
+        if (commission.status === 'available') {
+          patch.totalCommissionAvailable = FieldValue.increment(-amount);
+        } else if (commission.status === 'pending') {
+          patch.totalCommissionPending = FieldValue.increment(-amount);
         }
+        if (aff && aff.status) patch.status = aff.status;
+        tx.set(affRef, patch, { merge: true });
       }
       return { ok: true, reversed: true };
     });
@@ -491,23 +728,24 @@ export async function clearCommissionTx(input: {
           { status: 'available', at: input.now, by: input.clearedBy, note },
         ],
       };
-      tx.set(commRef, patch, { merge: true });
+      // All reads must happen before any writes inside a Firestore transaction.
+      const affRef = current.affiliateId
+        ? db.collection('affiliates').doc(current.affiliateId)
+        : null;
+      const affSnap = affRef ? await tx.get(affRef) : null;
 
-      if (current.affiliateId) {
-        const affRef = db.collection('affiliates').doc(current.affiliateId);
-        const affSnap = await tx.get(affRef);
-        if (affSnap.exists) {
-          const amount = Number(current.commissionAmount || 0);
-          tx.set(
-            affRef,
-            {
-              totalCommissionPending: FieldValue.increment(-amount),
-              totalCommissionAvailable: FieldValue.increment(amount),
-              updatedAt: input.now,
-            },
-            { merge: true },
-          );
-        }
+      tx.set(commRef, patch, { merge: true });
+      if (affRef && affSnap?.exists) {
+        const amount = Number(current.commissionAmount || 0);
+        tx.set(
+          affRef,
+          {
+            totalCommissionPending: FieldValue.increment(-amount),
+            totalCommissionAvailable: FieldValue.increment(amount),
+            updatedAt: input.now,
+          },
+          { merge: true },
+        );
       }
       return { ok: true, cleared: true, commission: { ...current, ...patch } };
     });

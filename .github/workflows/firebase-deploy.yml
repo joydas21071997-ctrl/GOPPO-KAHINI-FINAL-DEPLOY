@@ -214,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           BINDINGS=()
-          for SECRET_NAME in CASHFREE_APP_ID CASHFREE_SECRET_KEY MEDIA_SIGNING_SECRET; do
+          for SECRET_NAME in CASHFREE_APP_ID CASHFREE_SECRET_KEY MEDIA_SIGNING_SECRET AFFILIATE_PAYMENT_ENCRYPTION_KEY; do
             if gcloud secrets describe "$SECRET_NAME" --project="$GCP_PROJECT_ID" --format="value(name)" >/dev/null 2>&1; then
               echo "Secret ${SECRET_NAME}: EXISTS"
               BINDINGS+=("${SECRET_NAME}=${SECRET_NAME}:latest")

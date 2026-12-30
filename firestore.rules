@@ -43,6 +43,16 @@ service cloud.firestore {
       );
     }
 
+    // Affiliates are linked to Firebase Auth by `firebaseUid` (the internal
+    // userId is not the Firebase Auth UID). Used for owner reads of affiliate docs.
+    function isAffiliateOwner(affiliateId) {
+      return isSignedIn() &&
+        affiliateId is string &&
+        affiliateId.size() >= 1 &&
+        exists(/databases/$(database)/documents/affiliates/$(affiliateId)) &&
+        get(/databases/$(database)/documents/affiliates/$(affiliateId)).data.firebaseUid == request.auth.uid;
+    }
+
     function hasEditorPermission(perm) {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/editors/$(request.auth.uid)) &&
@@ -503,22 +513,22 @@ service cloud.firestore {
 
     // Affiliate Applications: read by owner/admin; writes by server/admin only
     match /affiliateApplications/{appId} {
-      allow get: if isValidId(appId) && (isOwner(resource.data.userId) || isAdmin());
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(appId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
       allow create, update, delete: if false;
     }
 
     // Affiliates: read by owner/admin; writes by server/admin only
     match /affiliates/{affiliateId} {
-      allow get: if isValidId(affiliateId) && (isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(affiliateId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
       allow create, update, delete: if false;
     }
 
     // Affiliate Links: read by owner/admin; writes by server/admin only
     match /affiliateLinks/{linkId} {
-      allow get: if isValidId(linkId) && (isSignedIn() && (resource.data.affiliateId == request.auth.uid || isAdmin()));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.affiliateId == request.auth.uid);
+      allow get: if isValidId(linkId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
+      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
       allow create, update, delete: if false;
     }
 
@@ -536,17 +546,17 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // Affiliate Commissions: read by owner/admin; writes by server only
+    // Affiliate Commissions: read by customer/affiliate owner/admin; writes by server only
     match /affiliateCommissions/{commissionId} {
-      allow get: if isValidId(commissionId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || resource.data.affiliateId == request.auth.uid || isAdmin()));
-      allow list: if isAdmin() || (isSignedIn() && (resource.data.customerId == request.auth.uid || resource.data.affiliateId == request.auth.uid));
+      allow get: if isValidId(commissionId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId) || isAdmin()));
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId)));
       allow create, update, delete: if false;
     }
 
     // Affiliate Withdrawals: read by owner/admin; writes by server only
     match /affiliateWithdrawals/{withdrawalId} {
-      allow get: if isValidId(withdrawalId) && (isSignedIn() && (resource.data.affiliateId == request.auth.uid || isAdmin()));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.affiliateId == request.auth.uid);
+      allow get: if isValidId(withdrawalId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
+      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
       allow create, update, delete: if false;
     }
 
@@ -557,9 +567,9 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // Affiliate Payment Details: private, owner-only read/write; server/admin writes only
+    // Affiliate Payment Details: private, owner-only read; server/admin writes only
     match /affiliatePaymentDetails/{affiliateId} {
-      allow get: if isValidId(affiliateId) && isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(affiliateId) && isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
