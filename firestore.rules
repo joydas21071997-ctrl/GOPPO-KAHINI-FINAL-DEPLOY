@@ -567,11 +567,11 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // Affiliate Payment Details: private, owner-only read; server/admin writes only
+    // Affiliate Payment Details: private. All client reads and writes are denied.
+    // Owners and admins access payout data only through authorized server APIs,
+    // where responses are masked or decrypted for payout review.
     match /affiliatePaymentDetails/{affiliateId} {
-      allow get: if isValidId(affiliateId) && isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
+      allow read, write: if false;
     }
   }
 }

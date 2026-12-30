@@ -2145,7 +2145,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           return;
         }
         const order = orderLookup.order;
-        if (order.status === 'VERIFIED') {
+        const isRefundEvent =
+          eventType.includes('REFUND') || paymentStatus === 'REFUND' || paymentStatus === 'REFUNDED';
+        // Refund events must still be processed after an order is VERIFIED.
+        if (order.status === 'VERIFIED' && !isRefundEvent) {
           res.json({ ok: true, alreadyVerified: true });
           return;
         }
@@ -2161,7 +2164,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           eventType.includes('USER_DROPPED');
 
         // Handle refund events (idempotent transaction)
-        if (eventType.includes('REFUND') || paymentStatus === 'REFUND' || paymentStatus === 'REFUNDED') {
+        if (isRefundEvent) {
           try {
             const fx = await import('./server/affiliateFirestore.ts');
             const txResult = await fx.reverseCommissionTx({
@@ -2586,7 +2589,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     if (value.startsWith('gcm:')) {
       try {
         const parts = value.split(':');
-        if (parts.length !== 4) return value;
+        if (parts.length !== 4 || parts[1].length !== 24 || parts[2].length !== 32) return '';
         const iv = Buffer.from(parts[1], 'hex');
         const authTag = Buffer.from(parts[2], 'hex');
         const encrypted = parts[3];
@@ -2605,7 +2608,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     if (value.includes(':') && !value.startsWith('gcm:')) {
       try {
         const parts = value.split(':');
-        if (parts.length !== 2) return value;
+        if (parts.length !== 2 || parts[0].length !== 32) return '';
         const iv = Buffer.from(parts[0], 'hex');
         const encrypted = parts[1];
         const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuf, iv);
@@ -2613,7 +2616,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         decrypted += decipher.final('utf8');
         return decrypted;
       } catch {
-        return value;
+        return '';
       }
     }
 

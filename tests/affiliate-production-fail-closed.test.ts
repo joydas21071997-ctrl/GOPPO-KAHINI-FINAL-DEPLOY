@@ -104,6 +104,9 @@ describe('Affiliate production safety guards', () => {
     process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY = 'dev-fallback-key-change-in-production-32b';
     expect(() => getAffiliateEncryptionKeySync()).toThrow(/AFFILIATE_PAYMENT_ENCRYPTION_KEY/);
 
+    process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY = 'too-short';
+    await expect(initAffiliateEncryptionKey()).rejects.toThrow(/too short/);
+
     process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY = 'test-valid-key-0123456789abcdef';
     expect(getAffiliateEncryptionKeySync()).toBe('test-valid-key-0123456789abcdef');
     await initAffiliateEncryptionKey();
