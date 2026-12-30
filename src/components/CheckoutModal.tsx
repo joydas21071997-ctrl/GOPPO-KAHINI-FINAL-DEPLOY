@@ -135,8 +135,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   }, [isOpen, story?.id, itemType]);
 
-  if (!isOpen) return null;
-
+  // NOTE: Do NOT return early before all hooks run.
+  // An early `if (!isOpen) return null` above the hooks below changes the hook
+  // count between the closed and open states, which triggers React error #310
+  // ("Rendered more hooks than during the previous render") and blanks the app.
   const amountInr = itemType === 'npass_monthly' ? nPassPriceInr : story?.ticketPriceInr ?? 0;
   const itemTitle = itemType === 'npass_monthly' ? t.npass.title : story?.title ?? '';
 
@@ -501,6 +503,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setActiveOrder(null);
     setCheckoutState('ready');
   };
+
+  // All hooks above this line must run unconditionally.
+  if (!isOpen) return null;
 
   return (
     <div
