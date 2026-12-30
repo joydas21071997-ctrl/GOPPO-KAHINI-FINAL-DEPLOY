@@ -1,0 +1,88 @@
+--- LIVE named DB rules (cloud.firestore/ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb)
++++ REPOSITORY firestore.rules
+@@ -43,6 +43,16 @@
+       );
+     }
+ 
++    // Affiliates are linked to Firebase Auth by `firebaseUid` (the internal
++    // userId is not the Firebase Auth UID). Used for owner reads of affiliate docs.
++    function isAffiliateOwner(affiliateId) {
++      return isSignedIn() &&
++        affiliateId is string &&
++        affiliateId.size() >= 1 &&
++        exists(/databases/$(database)/documents/affiliates/$(affiliateId)) &&
++        get(/databases/$(database)/documents/affiliates/$(affiliateId)).data.firebaseUid == request.auth.uid;
++    }
++
+     function hasEditorPermission(perm) {
+       return isVerifiedUser() &&
+         exists(/databases/$(database)/documents/editors/$(request.auth.uid)) &&
+@@ -500,5 +510,68 @@
+         );
+       allow delete: if isValidId(commentId) && (isAdmin() || (isVerifiedUser() && isOwner(existing().userId)));
+     }
++
++    // Affiliate Applications: read by owner/admin; writes by server/admin only
++    match /affiliateApplications/{appId} {
++      allow get: if isValidId(appId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliates: read by owner/admin; writes by server/admin only
++    match /affiliates/{affiliateId} {
++      allow get: if isValidId(affiliateId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Links: read by owner/admin; writes by server/admin only
++    match /affiliateLinks/{linkId} {
++      allow get: if isValidId(linkId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
++      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Clicks: read by admin only; writes by server only
++    match /affiliateClicks/{clickId} {
++      allow get: if isValidId(clickId) && isAdmin();
++      allow list: if isAdmin();
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Attributions: read by owner/admin; writes by server only
++    match /affiliateAttributions/{attrId} {
++      allow get: if isValidId(attrId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Commissions: read by customer/affiliate owner/admin; writes by server only
++    match /affiliateCommissions/{commissionId} {
++      allow get: if isValidId(commissionId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Withdrawals: read by owner/admin; writes by server only
++    match /affiliateWithdrawals/{withdrawalId} {
++      allow get: if isValidId(withdrawalId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
++      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Settings: read by all signed-in; writes by admin only
++    match /affiliateSettings/{settingId} {
++      allow get: if isSignedIn();
++      allow list: if isSignedIn();
++      allow create, update, delete: if isAdmin();
++    }
++
++    // Affiliate Payment Details: private. All client reads and writes are denied.
++    // Owners and admins access payout data only through authorized server APIs,
++    // where responses are masked or decrypted for payout review.
++    match /affiliatePaymentDetails/{affiliateId} {
++      allow read, write: if false;
++    }
+   }
+ }

@@ -25,6 +25,7 @@ import {
   verifyFirebaseIdToken,
   type VerifiedFirebaseToken,
 } from './server/firebaseAuth.ts';
+import { getAffiliateEncryptionKeySync } from './server/affiliateFirestore.ts';
 import {
   createFcmNotificationService,
   type MessagingAdapter,
@@ -1655,7 +1656,19 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       ensureUserEntitlements(user);
 
       // Affiliate commission creation (server-side only, transactional in Firestore)
-      // Only create commission on first eligible Story Ticket purchase by a referred customer
+      // Only create commission on first eligible Story Ticket purchase by a referred customer.
+      // Refresh affiliate records from Firestore so attribution/affiliate lookups are
+      // authoritative across multiple Cloud Run instances.
+      if (isProdRuntime()) {
+        try {
+          const fxState = await import('./server/affiliateFirestore.ts');
+          const snapshot = await fxState.loadAffiliateStateFromFirestore();
+          if (!snapshot) throw new Error('AFFILIATE_STATE_UNAVAILABLE');
+          applyAffiliateStateSnapshot(snapshot);
+        } catch {
+          throw new Error('COMMISSION_PERSISTENCE_FAILED');
+        }
+      }
       const customerId = user.firebaseUid || user.id;
       const attribution = state.affiliateAttributionByCustomer?.[customerId];
       if (attribution) {
@@ -2132,7 +2145,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           return;
         }
         const order = orderLookup.order;
-        if (order.status === 'VERIFIED') {
+        const isRefundEvent =
+          eventType.includes('REFUND') || paymentStatus === 'REFUND' || paymentStatus === 'REFUNDED';
+        // Refund events must still be processed after an order is VERIFIED.
+        if (order.status === 'VERIFIED' && !isRefundEvent) {
           res.json({ ok: true, alreadyVerified: true });
           return;
         }
@@ -2148,7 +2164,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           eventType.includes('USER_DROPPED');
 
         // Handle refund events (idempotent transaction)
-        if (eventType.includes('REFUND') || paymentStatus === 'REFUND' || paymentStatus === 'REFUNDED') {
+        if (isRefundEvent) {
           try {
             const fx = await import('./server/affiliateFirestore.ts');
             const txResult = await fx.reverseCommissionTx({
@@ -2378,6 +2394,44 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   const isProdRuntime = (): boolean =>
     process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
 
+  const applyAffiliateStateSnapshot = (snapshot: Record<string, any>) => {
+    state.affiliateApplications = snapshot.affiliateApplications || {};
+    state.affiliates = snapshot.affiliates || {};
+    state.affiliateLinks = snapshot.affiliateLinks || {};
+    state.affiliateClicks = Array.isArray(snapshot.affiliateClicks) ? snapshot.affiliateClicks : [];
+    state.affiliateAttributions = snapshot.affiliateAttributions || {};
+    state.affiliateCommissions = snapshot.affiliateCommissions || {};
+    state.affiliateWithdrawals = snapshot.affiliateWithdrawals || {};
+    state.affiliatePaymentDetails = snapshot.affiliatePaymentDetails || {};
+    state.affiliateSettings = snapshot.affiliateSettings || {
+      commissionRate: 15,
+      minimumWithdrawalAmount: null,
+      commissionClearanceDays: null,
+      attributionStorageStrategy: 'server_session',
+      selfReferralPrevention: true,
+    };
+    state.affiliateShortCodeIndex = snapshot.affiliateShortCodeIndex || {};
+    state.affiliateAttributionByCustomer = snapshot.affiliateAttributionByCustomer || {};
+  };
+
+  /**
+   * In production, reload affiliate records from Firestore for every request.
+   * Firestore is authoritative across all Cloud Run instances. The in-memory
+   * state is only a development/test fallback.
+   */
+  const hydrateAffiliateStateFromFirestore = async (): Promise<boolean> => {
+    if (!isProdRuntime()) return true;
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const snapshot = await m.loadAffiliateStateFromFirestore();
+      if (!snapshot) return false;
+      applyAffiliateStateSnapshot(snapshot);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // Commission lifecycle: pending -> available (admin manual or configured clearance rule)
   // or pending/available -> reversed on refund. Default is manual only (no invented wait period).
   const applyCommissionClearedToState = (
@@ -2514,7 +2568,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   // Helper: encrypt sensitive payment field at rest (AES-256-GCM)
   const encryptField = (value: string): string => {
     if (!value) return '';
-    const key = process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || 'dev-fallback-key-change-in-production-32b';
+    const key = getAffiliateEncryptionKeySync();
     const keyBuf = crypto.createHash('sha256').update(key).digest();
     const iv = crypto.randomBytes(12); // 96-bit IV for GCM
     const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
@@ -2528,14 +2582,14 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   // Helper: decrypt sensitive payment field at rest (supports GCM and legacy CBC)
   const decryptField = (value: string): string => {
     if (!value) return value;
-    const key = process.env.AFFILIATE_PAYMENT_ENCRYPTION_KEY || 'dev-fallback-key-change-in-production-32b';
+    const key = getAffiliateEncryptionKeySync();
     const keyBuf = crypto.createHash('sha256').update(key).digest();
 
     // GCM format: gcm:<iv>:<authTag>:<ciphertext>
     if (value.startsWith('gcm:')) {
       try {
         const parts = value.split(':');
-        if (parts.length !== 4) return value;
+        if (parts.length !== 4 || parts[1].length !== 24 || parts[2].length !== 32) return '';
         const iv = Buffer.from(parts[1], 'hex');
         const authTag = Buffer.from(parts[2], 'hex');
         const encrypted = parts[3];
@@ -2554,7 +2608,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     if (value.includes(':') && !value.startsWith('gcm:')) {
       try {
         const parts = value.split(':');
-        if (parts.length !== 2) return value;
+        if (parts.length !== 2 || parts[0].length !== 32) return '';
         const iv = Buffer.from(parts[0], 'hex');
         const encrypted = parts[1];
         const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuf, iv);
@@ -2562,11 +2616,62 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         decrypted += decipher.final('utf8');
         return decrypted;
       } catch {
-        return value;
+        return '';
       }
     }
 
     return value;
+  };
+
+  const encryptWithdrawalPayoutFields = (withdrawal: any) => ({
+    ...withdrawal,
+    upiId: withdrawal.upiId ? encryptField(String(withdrawal.upiId)) : undefined,
+    bankDetails: withdrawal.bankDetails
+      ? {
+          ...withdrawal.bankDetails,
+          accountNumber: withdrawal.bankDetails.accountNumber
+            ? encryptField(String(withdrawal.bankDetails.accountNumber))
+            : undefined,
+          ifscCode: withdrawal.bankDetails.ifscCode
+            ? encryptField(String(withdrawal.bankDetails.ifscCode))
+            : undefined,
+        }
+      : undefined,
+  });
+
+  const decryptStoredWithdrawal = (withdrawal: any) => ({
+    ...withdrawal,
+    upiId: withdrawal.upiId ? decryptField(String(withdrawal.upiId)) : undefined,
+    bankDetails: withdrawal.bankDetails
+      ? {
+          accountHolderName: withdrawal.bankDetails.accountHolderName,
+          accountNumber: withdrawal.bankDetails.accountNumber
+            ? decryptField(String(withdrawal.bankDetails.accountNumber))
+            : undefined,
+          ifscCode: withdrawal.bankDetails.ifscCode
+            ? decryptField(String(withdrawal.bankDetails.ifscCode))
+            : undefined,
+          bankName: withdrawal.bankDetails.bankName,
+        }
+      : undefined,
+  });
+
+  const maskWithdrawalForAffiliate = (withdrawal: any) => {
+    const decrypted = decryptStoredWithdrawal(withdrawal);
+    return {
+      ...decrypted,
+      upiId: decrypted.upiId ? maskSensitive(decrypted.upiId) : undefined,
+      bankDetails: decrypted.bankDetails
+        ? {
+            accountHolderName: decrypted.bankDetails.accountHolderName,
+            accountNumber: decrypted.bankDetails.accountNumber
+              ? maskBankAccount(decrypted.bankDetails.accountNumber)
+              : undefined,
+            ifscCode: decrypted.bankDetails.ifscCode,
+            bankName: decrypted.bankDetails.bankName,
+          }
+        : undefined,
+    };
   };
 
   const maskStoredPaymentDetails = (details: any) => {
@@ -2689,8 +2794,17 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     };
   };
 
+  const ensureAffiliateStateFresh = async (res: Response): Promise<boolean> => {
+    if (await hydrateAffiliateStateFromFirestore()) return true;
+    res.status(500).json({
+      error: 'Affiliate data is temporarily unavailable. Please try again.',
+    });
+    return false;
+  };
+
   // GET /api/affiliate/settings - public affiliate settings
-  app.get('/api/affiliate/settings', (_req: Request, res: Response) => {
+  app.get('/api/affiliate/settings', async (_req: Request, res: Response) => {
+    if (!(await ensureAffiliateStateFresh(res))) return;
     const settings = state.affiliateSettings || {
       commissionRate: 15,
       minimumWithdrawalAmount: null,
@@ -2713,6 +2827,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     // Check for existing application
     const existingApp = Object.values(state.affiliateApplications || {}).find(
@@ -2742,7 +2858,9 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     }
 
     const now = new Date().toISOString();
-    const appId = `affapp_${crypto.randomBytes(8).toString('hex')}`;
+    // Deterministic per-user id makes concurrent duplicate applications conflict
+    // on the same document inside the Firestore transaction.
+    const appId = `affapp_${crypto.createHash('sha256').update(`application:${user.id}`).digest('hex').slice(0, 16)}`;
     const application: import('./server/affiliateTypes.ts').AffiliateApplication = {
       id: appId,
       userId: user.id,
@@ -2763,24 +2881,44 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       updatedAt: now,
     };
 
-    state.affiliateApplications = state.affiliateApplications || {};
-    state.affiliateApplications[appId] = application;
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    // Transactional duplicate check + insert in production.
     try {
       const m = await import('./server/affiliateFirestore.ts');
-      const ok = await m.saveAffiliateDoc('affiliateApplications', appId, application);
-      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      const txResult = await m.createAffiliateApplicationTx({
+        application,
+        userId: user.id,
+        firebaseUid: user.firebaseUid || user.id,
+      });
+      if (txResult.ok && txResult.created) {
+        state.affiliateApplications = state.affiliateApplications || {};
+        state.affiliateApplications[appId] = application;
+        saveState();
+        res.status(201).json({ ok: true, application });
+        return;
+      }
+      if (txResult.ok && !txResult.created) {
+        if (txResult.reason === 'ALREADY_AFFILIATE') {
+          res.status(409).json({ error: 'Already an affiliate.' });
+        } else {
+          res.status(409).json({ error: 'Application already exists.' });
+        }
+        return;
+      }
+      if (m.isProductionRuntime()) {
         res.status(500).json({ error: 'Failed to persist application to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist application to database.' });
         return;
       }
     }
 
+    // Development/test fallback when Firestore is unavailable.
+    state.affiliateApplications = state.affiliateApplications || {};
+    state.affiliateApplications[appId] = application;
+    saveState();
     res.status(201).json({ ok: true, application });
   });
 
@@ -2791,6 +2929,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const application = Object.values(state.affiliateApplications || {}).find(
       (app) => app.userId === user.id || app.firebaseUid === (user.firebaseUid || user.id),
@@ -2814,6 +2954,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -2840,43 +2982,58 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         : affiliate.socialDetails || '';
     const now = new Date().toISOString();
 
-    affiliate.displayName = fullName;
-    if (rawMobile) affiliate.phone = rawMobile.slice(-15);
-    affiliate.preferredLanguage = preferredLanguage;
-    affiliate.socialDetails = socialDetails;
-    affiliate.updatedAt = now;
-
     const application = Object.values(state.affiliateApplications || {}).find(
       (app) => app.id === affiliate.applicationId || app.userId === affiliate.userId,
     );
-    if (application) {
-      application.displayName = fullName;
-      if (rawMobile) application.phone = rawMobile.slice(-15);
-      application.preferredLanguage = preferredLanguage;
-      application.socialDetails = socialDetails;
-      application.updatedAt = now;
-    }
 
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    const updatedAffiliate = {
+      ...affiliate,
+      displayName: fullName,
+      phone: rawMobile ? rawMobile.slice(-15) : affiliate.phone,
+      preferredLanguage,
+      socialDetails,
+      updatedAt: now,
+    };
+    const updatedApplication = application
+      ? {
+          ...application,
+          displayName: fullName,
+          phone: rawMobile ? rawMobile.slice(-15) : application.phone,
+          preferredLanguage,
+          socialDetails,
+          updatedAt: now,
+        }
+      : undefined;
+
+    // Atomically persist both docs before changing local state.
     try {
       const m = await import('./server/affiliateFirestore.ts');
-      const ok1 = await m.saveAffiliateDoc('affiliates', affiliate.affiliateId, affiliate);
-      const ok2 = application
-        ? await m.saveAffiliateDoc('affiliateApplications', application.id, application)
-        : true;
-      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      const writes: Array<{ collection: string; docId: string; data: any }> = [
+        { collection: 'affiliates', docId: affiliate.affiliateId, data: updatedAffiliate },
+      ];
+      if (updatedApplication) {
+        writes.push({
+          collection: 'affiliateApplications',
+          docId: updatedApplication.id,
+          data: updatedApplication,
+        });
+      }
+      const ok = await m.saveAffiliateDocsAtomically(writes);
+      if (!ok && isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist profile to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist profile to database.' });
         return;
       }
     }
 
-    res.json({ ok: true, affiliate, application: application || null });
+    Object.assign(affiliate, updatedAffiliate);
+    if (application && updatedApplication) Object.assign(application, updatedApplication);
+    saveState();
+    res.json({ ok: true, affiliate: updatedAffiliate, application: updatedApplication || null });
   });
 
   // POST /api/affiliate/links - create a story-specific referral link
@@ -2886,6 +3043,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -2938,25 +3097,26 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       conversions: 0,
     };
 
+    // Await Firestore persistence before changing local state.
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const ok = await m.saveAffiliateDoc('affiliateLinks', linkId, link);
+      if (!ok && isProdRuntime()) {
+        res.status(500).json({ error: 'Failed to persist link to database.' });
+        return;
+      }
+    } catch {
+      if (isProdRuntime()) {
+        res.status(500).json({ error: 'Failed to persist link to database.' });
+        return;
+      }
+    }
+
     state.affiliateLinks = state.affiliateLinks || {};
     state.affiliateLinks[linkId] = link;
     state.affiliateShortCodeIndex = state.affiliateShortCodeIndex || {};
     state.affiliateShortCodeIndex[shortCode] = linkId;
     saveState();
-    // Await Firestore persistence (authoritative in production)
-    try {
-      const m = await import('./server/affiliateFirestore.ts');
-      const ok = await m.saveAffiliateDoc('affiliateLinks', linkId, link);
-      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
-        res.status(500).json({ error: 'Failed to persist link to database.' });
-        return;
-      }
-    } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
-        res.status(500).json({ error: 'Failed to persist link to database.' });
-        return;
-      }
-    }
 
     const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
     const shortUrl = `${baseUrl}/r/${shortCode}`;
@@ -2977,6 +3137,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Active affiliate account required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const links = Object.values(state.affiliateLinks || {}).filter(
       (l) => l.affiliateId === affiliate.affiliateId,
@@ -2999,6 +3161,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(404).json({ error: 'Invalid referral link.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const linkId = state.affiliateShortCodeIndex?.[shortCode];
     if (!linkId) {
@@ -3041,19 +3205,33 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       isUnique: true,
     };
 
-    state.affiliateClicks = state.affiliateClicks || [];
-    state.affiliateClicks.push(click);
+    // Persist click and counters atomically before updating local state.
+    let clickPersisted = false;
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      clickPersisted = await m.recordAffiliateClickAtomic({
+        click,
+        linkId: link.id,
+        affiliateId: affiliate.affiliateId,
+        now,
+      });
+    } catch {
+      clickPersisted = false;
+    }
+    if (!clickPersisted && isProdRuntime()) {
+      res.status(500).json({ error: 'Failed to record referral click. Please try again.' });
+      return;
+    }
 
-    // Update link stats
-    link.clicks += 1;
-    link.uniqueClicks += 1;
-    link.updatedAt = now;
-
-    // Update affiliate stats
-    affiliate.totalClicks += 1;
-
-    saveState();
-    void import('./server/affiliateFirestore.ts').then(m => m.saveAffiliateDoc('affiliates', affiliate.affiliateId, affiliate)).catch(() => {});
+    if (clickPersisted) {
+      state.affiliateClicks = state.affiliateClicks || [];
+      state.affiliateClicks.push(click);
+      link.clicks = (link.clicks || 0) + 1;
+      link.uniqueClicks = (link.uniqueClicks || 0) + 1;
+      link.updatedAt = now;
+      affiliate.totalClicks = (affiliate.totalClicks || 0) + 1;
+      saveState();
+    }
 
     // Set attribution cookie/localStorage hint via redirect URL
     const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
@@ -3070,6 +3248,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -3129,9 +3309,9 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       commissions: commissions.sort(
         (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
       ),
-      withdrawals: withdrawals.sort(
-        (a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt),
-      ),
+      withdrawals: withdrawals
+        .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
+        .map((w) => maskWithdrawalForAffiliate(w)),
       links,
       settings: state.affiliateSettings,
     });
@@ -3144,6 +3324,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -3228,7 +3410,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     const now = new Date().toISOString();
     const withdrawalId = `affwd_${crypto.randomBytes(8).toString('hex')}`;
-    const withdrawal: import('./server/affiliateTypes.ts').AffiliateWithdrawal = {
+    const withdrawal: import('./server/affiliateTypes.ts').AffiliateWithdrawal = encryptWithdrawalPayoutFields({
       id: withdrawalId,
       affiliateId: affiliate.affiliateId,
       amount,
@@ -3239,7 +3421,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       status: 'pending',
       requestedAt: now,
       updatedAt: now,
-    };
+    });
 
     // Atomic balance reservation + duplicate check in Firestore.
     try {
@@ -3254,7 +3436,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         state.affiliateWithdrawals = state.affiliateWithdrawals || {};
         state.affiliateWithdrawals[withdrawalId] = withdrawal;
         saveState();
-        res.status(201).json({ ok: true, withdrawal });
+        res.status(201).json({ ok: true, withdrawal: maskWithdrawalForAffiliate(withdrawal) });
         return;
       }
       if (txResult.reason !== 'FIRESTORE_UNAVAILABLE') {
@@ -3270,10 +3452,13 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           res.status(400).json({ error: `Minimum withdrawal amount is ${minWithdrawal}.` });
           return;
         }
-        if (fx.isProductionRuntime()) {
-          res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
-          return;
-        }
+        res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
+        return;
+      }
+      // Production must never silently succeed after a database failure.
+      if (fx.isProductionRuntime()) {
+        res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
+        return;
       }
       // Firestore unavailable in development: fall back to in-memory checks
       const commissions = Object.values(state.affiliateCommissions || {}).filter(
@@ -3297,16 +3482,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       state.affiliateWithdrawals = state.affiliateWithdrawals || {};
       state.affiliateWithdrawals[withdrawalId] = withdrawal;
       saveState();
-      res.status(201).json({ ok: true, withdrawal });
+      res.status(201).json({ ok: true, withdrawal: maskWithdrawalForAffiliate(withdrawal) });
       return;
     } catch (err) {
-      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
-      if (isProd) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist withdrawal to database.' });
         return;
       }
     }
-    res.status(201).json({ ok: true, withdrawal });
+    res.status(201).json({ ok: true, withdrawal: maskWithdrawalForAffiliate(withdrawal) });
   });
 
   // GET /api/affiliate/payment-details - get own payment details (masked for display)
@@ -3316,6 +3500,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -3361,6 +3547,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -3427,23 +3615,24 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       updatedBy: user.id,
     };
 
-    state.affiliatePaymentDetails = state.affiliatePaymentDetails || {};
-    state.affiliatePaymentDetails[affiliate.affiliateId] = details;
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    // Persist before changing in-memory state (Firestore is authoritative in production).
     try {
       const m = await import('./server/affiliateFirestore.ts');
       const ok = await m.saveAffiliateDoc('affiliatePaymentDetails', affiliate.affiliateId, details);
-      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      if (!ok && isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist payment details to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist payment details to database.' });
         return;
       }
     }
+
+    state.affiliatePaymentDetails = state.affiliatePaymentDetails || {};
+    state.affiliatePaymentDetails[affiliate.affiliateId] = details;
+    saveState();
 
     res.status(201).json({ ok: true, paymentDetails: maskStoredPaymentDetails(details) });
   });
@@ -3455,6 +3644,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliate = getActiveAffiliate(user);
     if (!affiliate) {
@@ -3482,6 +3673,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
     const affiliateId = req.params.affiliateId;
     const exists =
       Boolean(state.affiliates?.[affiliateId]) ||
@@ -3510,6 +3703,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliateId = req.params.affiliateId;
     const details = state.affiliatePaymentDetails?.[affiliateId];
@@ -3542,6 +3737,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
     const applications = Object.values(state.affiliateApplications || {}).sort(
       (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
     );
@@ -3556,6 +3753,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
     const appId = req.params.id;
     const application = state.affiliateApplications?.[appId];
     if (!application) {
@@ -3565,16 +3764,23 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     const action = req.body?.action;
     const now = new Date().toISOString();
+    const applicationPatch: Record<string, any> = {};
+    let createdAffiliate: import('./server/affiliateTypes.ts').Affiliate | undefined;
+    let affiliateTarget: import('./server/affiliateTypes.ts').Affiliate | undefined;
+    let affiliatePatch: Record<string, any> | undefined;
 
     if (action === 'approve') {
-      application.status = 'approved';
-      application.reviewedBy = user.id;
-      application.reviewedAt = now;
-      application.updatedAt = now;
+      if (application.status === 'approved') {
+        res.status(409).json({ error: 'Application is already approved.' });
+        return;
+      }
+      applicationPatch.status = 'approved';
+      applicationPatch.reviewedBy = user.id;
+      applicationPatch.reviewedAt = now;
+      applicationPatch.updatedAt = now;
 
-      // Create affiliate record
       const affiliateId = `AFF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const affiliate: import('./server/affiliateTypes.ts').Affiliate = {
+      createdAffiliate = {
         affiliateId,
         userId: application.userId,
         firebaseUid: application.firebaseUid,
@@ -3597,73 +3803,112 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         totalCommissionAvailable: 0,
         totalWithdrawn: 0,
       };
-
-      state.affiliates = state.affiliates || {};
-      state.affiliates[affiliateId] = affiliate;
     } else if (action === 'reject') {
-      application.status = 'rejected';
-      application.reviewedBy = user.id;
-      application.reviewedAt = now;
-      application.updatedAt = now;
-      application.rejectionReason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      applicationPatch.status = 'rejected';
+      applicationPatch.reviewedBy = user.id;
+      applicationPatch.reviewedAt = now;
+      applicationPatch.updatedAt = now;
+      applicationPatch.rejectionReason =
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined;
     } else if (action === 'suspend') {
-      application.status = 'suspended';
-      application.reviewedBy = user.id;
-      application.reviewedAt = now;
-      application.updatedAt = now;
-
-      // Also suspend affiliate if exists
-      const aff = Object.values(state.affiliates || {}).find(
+      applicationPatch.status = 'suspended';
+      applicationPatch.reviewedBy = user.id;
+      applicationPatch.reviewedAt = now;
+      applicationPatch.updatedAt = now;
+      affiliateTarget = Object.values(state.affiliates || {}).find(
         (a) => a.applicationId === appId,
       );
-      if (aff) {
-        aff.status = 'suspended';
-        aff.suspendedAt = now;
-        aff.suspendedBy = user.id;
-        aff.updatedAt = now;
+      if (affiliateTarget) {
+        affiliatePatch = {
+          status: 'suspended',
+          suspendedAt: now,
+          suspendedBy: user.id,
+          updatedAt: now,
+        };
       }
     } else if (action === 'reactivate') {
-      application.status = 'approved';
-      application.updatedAt = now;
-
-      const aff = Object.values(state.affiliates || {}).find(
+      applicationPatch.status = 'approved';
+      applicationPatch.updatedAt = now;
+      affiliateTarget = Object.values(state.affiliates || {}).find(
         (a) => a.applicationId === appId,
       );
-      if (aff) {
-        aff.status = 'active';
-        aff.reactivatedAt = now;
-        aff.reactivatedBy = user.id;
-        aff.updatedAt = now;
+      if (affiliateTarget) {
+        affiliatePatch = {
+          status: 'active',
+          reactivatedAt: now,
+          reactivatedBy: user.id,
+          updatedAt: now,
+        };
       }
     } else if (action === 'under_review') {
-      application.status = 'under_review';
-      application.updatedAt = now;
+      applicationPatch.status = 'under_review';
+      applicationPatch.updatedAt = now;
     } else {
       res.status(400).json({ error: 'Invalid action.' });
       return;
     }
 
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    const applyReviewLocally = () => {
+      Object.assign(application, applicationPatch);
+      if (createdAffiliate) {
+        state.affiliates = state.affiliates || {};
+        state.affiliates[createdAffiliate.affiliateId] = createdAffiliate;
+      }
+      if (affiliateTarget && affiliatePatch) Object.assign(affiliateTarget, affiliatePatch);
+      saveState();
+    };
+
+    const affiliateWrites: Array<{ affiliateId: string; data: any; createOnly?: boolean }> = [];
+    if (createdAffiliate) {
+      affiliateWrites.push({
+        affiliateId: createdAffiliate.affiliateId,
+        data: createdAffiliate,
+        createOnly: true,
+      });
+    }
+    if (affiliateTarget && affiliatePatch) {
+      affiliateWrites.push({
+        affiliateId: affiliateTarget.affiliateId,
+        data: { ...affiliateTarget, ...affiliatePatch },
+      });
+    }
+
+    // Transactional state transition in Firestore (prevents duplicate approval).
     try {
       const m = await import('./server/affiliateFirestore.ts');
-      const ok1 = await m.saveAffiliateDoc('affiliateApplications', application.id, application);
-      const newAff = Object.values(state.affiliates || {}).find((a: any) => a.applicationId === application.id);
-      let ok2 = true;
-      if (newAff) {
-        ok2 = await m.saveAffiliateDoc('affiliates', (newAff as any).affiliateId, newAff);
+      const result = await m.reviewAffiliateApplicationTx({
+        applicationId: appId,
+        applicationPatch,
+        affiliateWrites,
+        action,
+      });
+      if (result.ok) {
+        applyReviewLocally();
+        res.json({ ok: true, application });
+        return;
       }
-      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      if (result.reason === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Application not found.' });
+        return;
+      }
+      if (result.reason === 'ALREADY_APPROVED' || result.reason === 'AFFILIATE_ALREADY_EXISTS') {
+        res.status(409).json({ error: 'Application is already approved.' });
+        return;
+      }
+      if (m.isProductionRuntime()) {
         res.status(500).json({ error: 'Failed to persist review to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist review to database.' });
         return;
       }
     }
-     res.json({ ok: true, application });
+
+    // Development/test fallback when Firestore is unavailable.
+    applyReviewLocally();
+    res.json({ ok: true, application });
   });
 
   // Admin: list all affiliates
@@ -3673,6 +3918,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const affiliates = Object.values(state.affiliates || {});
     res.json({ affiliates });
@@ -3685,6 +3932,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const links = Object.values(state.affiliateLinks || {}).map((l) => ({
       ...l,
@@ -3701,9 +3950,11 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    const withdrawals = Object.values(state.affiliateWithdrawals || {}).sort(
-      (a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt),
-    );
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
+    const withdrawals = Object.values(state.affiliateWithdrawals || {})
+      .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
+      .map((w) => decryptStoredWithdrawal(w));
     res.json({ withdrawals });
   });
 
@@ -3714,6 +3965,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const wdId = req.params.id;
     const withdrawal = state.affiliateWithdrawals?.[wdId];
@@ -3756,7 +4009,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       if (txResult.ok) {
         Object.assign(withdrawal, patch);
         saveState();
-        res.json({ ok: true, withdrawal });
+        res.json({ ok: true, withdrawal: decryptStoredWithdrawal(withdrawal) });
         return;
       }
       if (txResult.reason !== 'FIRESTORE_UNAVAILABLE') {
@@ -3768,10 +4021,13 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           res.status(409).json({ error: 'Withdrawal is not in a valid state for this action.' });
           return;
         }
-        if (fx.isProductionRuntime()) {
-          res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
-          return;
-        }
+        res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
+        return;
+      }
+      // Production must never silently succeed after a database failure.
+      if (fx.isProductionRuntime()) {
+        res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
+        return;
       }
       // Firestore unavailable in development: fall back to in-memory transition
       const allowed =
@@ -3784,18 +4040,17 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       }
       Object.assign(withdrawal, patch);
       saveState();
-      res.json({ ok: true, withdrawal });
+      res.json({ ok: true, withdrawal: decryptStoredWithdrawal(withdrawal) });
       return;
     } catch (err) {
-      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
-      if (isProd) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist withdrawal review to database.' });
         return;
       }
     }
     Object.assign(withdrawal, patch);
     saveState();
-    res.json({ ok: true, withdrawal });
+    res.json({ ok: true, withdrawal: decryptStoredWithdrawal(withdrawal) });
   });
 
   // Admin: update affiliate settings
@@ -3806,12 +4061,15 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
-    const settings = state.affiliateSettings || {
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
+    const settings: any = {
       commissionRate: 15,
       minimumWithdrawalAmount: null,
       commissionClearanceDays: null,
       attributionStorageStrategy: 'server_session',
       selfReferralPrevention: true,
+      ...(state.affiliateSettings || {}),
     };
 
     if (typeof req.body?.commissionRate === 'number') {
@@ -3833,22 +4091,22 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     settings.updatedBy = user.id;
     settings.updatedAt = new Date().toISOString();
 
-    state.affiliateSettings = settings;
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    // Persist before changing in-memory state (Firestore is authoritative in production).
     try {
       const m = await import('./server/affiliateFirestore.ts');
       const ok = await m.saveAffiliateDoc('affiliateSettings', 'default', settings);
-      if (!ok && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      if (!ok && isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist settings to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist settings to database.' });
         return;
       }
     }
+    state.affiliateSettings = settings;
+    saveState();
     res.json({ ok: true, settings });
   });
 
@@ -3859,6 +4117,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const shortCode = typeof req.body?.shortCode === 'string' ? req.body.shortCode.trim() : '';
     if (!shortCode) {
@@ -3915,27 +4175,44 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       isActive: true,
     };
 
-    state.affiliateAttributions = state.affiliateAttributions || {};
-    state.affiliateAttributions[attrId] = attribution;
-    state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
-    state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
-    saveState();
-    // Await Firestore persistence (authoritative in production)
+    // Atomic first-valid-attribution-wins transaction in production.
     try {
       const m = await import('./server/affiliateFirestore.ts');
-      const ok1 = await m.saveAffiliateDoc('affiliateAttributions', attrId, attribution);
-      const ok2 = await m.saveAffiliateDoc('affiliateAttributions', `customer_${customerId}`, { customerId, affiliateId: affiliate.affiliateId });
-      if ((!ok1 || !ok2) && (process.env.NODE_ENV === 'production' || process.env.K_SERVICE)) {
+      const txResult = await m.createAttributionTx({
+        customerId,
+        affiliateId: affiliate.affiliateId,
+        attribution,
+      });
+      if (txResult.ok && txResult.created) {
+        state.affiliateAttributions = state.affiliateAttributions || {};
+        state.affiliateAttributions[attrId] = attribution;
+        state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+        state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+        saveState();
+        res.json({ ok: true, attributed: true });
+        return;
+      }
+      if (txResult.ok && !txResult.created) {
+        res.json({ ok: true, alreadyAttributed: true });
+        return;
+      }
+      if (m.isProductionRuntime()) {
         res.status(500).json({ error: 'Failed to persist attribution to database.' });
         return;
       }
     } catch {
-      if (process.env.NODE_ENV === 'production' || process.env.K_SERVICE) {
+      if (isProdRuntime()) {
         res.status(500).json({ error: 'Failed to persist attribution to database.' });
         return;
       }
     }
 
+    // Development/test fallback when Firestore is unavailable.
+    state.affiliateAttributions = state.affiliateAttributions || {};
+    state.affiliateAttributions[attrId] = attribution;
+    state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+    state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+    saveState();
     res.json({ ok: true, attributed: true });
   });
 
@@ -3946,6 +4223,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const customerId = user.firebaseUid || user.id;
     const affiliateId = state.affiliateAttributionByCustomer?.[customerId];
@@ -3967,6 +4246,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
 
     const clearance = await processDueCommissionClearance();
     if (!clearance.ok) {
@@ -3990,6 +4271,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
     const commissionId = req.params.id;
     const nowIso = new Date().toISOString();
     try {
@@ -5641,6 +5924,15 @@ Respond with strictly valid JSON in this exact structure:
 export async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
   const { app, state } = createGoppoApp();
+
+  // Resolve payment encryption key before accepting requests (fail closed in production).
+  try {
+    const { initAffiliateEncryptionKey } = await import('./server/affiliateFirestore.ts');
+    await initAffiliateEncryptionKey();
+  } catch (err) {
+    console.error('[Server] Affiliate encryption key initialization failed:', err);
+    throw err;
+  }
 
   // Load affiliate state from Firestore (authoritative in production)
   // This runs before the server starts listening to ensure data is available

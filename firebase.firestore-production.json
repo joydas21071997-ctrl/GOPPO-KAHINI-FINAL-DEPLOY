@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb",
+    "rules": "firestore.rules"
+  }
+}

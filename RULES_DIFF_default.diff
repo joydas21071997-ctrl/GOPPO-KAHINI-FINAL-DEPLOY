@@ -1,0 +1,648 @@
+--- LIVE default DB rules (cloud.firestore)
++++ REPOSITORY firestore.rules
+@@ -1,119 +1,577 @@
+ rules_version = '2';
+ service cloud.firestore {
+   match /databases/{database}/documents {
++    // Global Safety Net: default deny everything
++    match /{document=**} {
++      allow read, write: if false;
++    }
++
++    function isValidId(id) {
++      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
++    }
++
++    function incoming() {
++      return request.resource.data;
++    }
++
++    function existing() {
++      return resource.data;
++    }
+ 
+     function isSignedIn() {
+       return request.auth != null;
+     }
+ 
+-    function isAdmin() {
+-      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
++    function isVerifiedUser() {
++      return isSignedIn() && request.auth.token.email_verified == true;
+     }
+ 
+-    function hasEditorPermission(perm) {
+-      return isSignedIn() &&
+-        exists(/databases/$(database)/documents/editors/$(request.auth.uid)) &&
+-        perm in get(/databases/$(database)/documents/editors/$(request.auth.uid)).data.permissions;
++    function isOwner(userId) {
++      return isSignedIn() && request.auth.uid == userId;
+     }
+ 
+-    function isValidCategory(data, categoryId) {
+-      return data.id == categoryId &&
+-        data.enabledByAdmin is bool &&
+-        data.updatedBy == request.auth.uid;
++    function isBootstrappedAdmin() {
++      return isVerifiedUser() &&
++        request.auth.token.email is string &&
++        request.auth.token.email.lower() == 'joydas.21071997@gmail.com';
++    }
++
++    function isAdmin() {
++      return isVerifiedUser() && (
++        isBootstrappedAdmin() ||
++        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
++      );
++    }
++
++    // Affiliates are linked to Firebase Auth by `firebaseUid` (the internal
++    // userId is not the Firebase Auth UID). Used for owner reads of affiliate docs.
++    function isAffiliateOwner(affiliateId) {
++      return isSignedIn() &&
++        affiliateId is string &&
++        affiliateId.size() >= 1 &&
++        exists(/databases/$(database)/documents/affiliates/$(affiliateId)) &&
++        get(/databases/$(database)/documents/affiliates/$(affiliateId)).data.firebaseUid == request.auth.uid;
+     }
+ 
+-    function isValidUserProfile(data, userId) {
+-      return data.uid == userId &&
+-        data.name is string &&
+-        data.name.size() >= 1 && data.name.size() <= 120 &&
+-        data.preferredLanguage in ['bn', 'hi'];
++    function hasEditorPermission(perm) {
++      return isVerifiedUser() &&
++        exists(/databases/$(database)/documents/editors/$(request.auth.uid)) &&
++        perm in get(/databases/$(database)/documents/editors/$(request.auth.uid)).data.permissions;
+     }
+ 
+-    function isValidAdminDoc(data, adminId) {
+-      return data.uid == adminId &&
++    function isValidAdminUser(data, userId) {
++      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
++        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
++        data.uid == userId &&
++        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
++        data.email == request.auth.token.email &&
+         data.role == 'admin' &&
+-        data.email is string &&
+-        data.email.size() >= 3 && data.email.size() <= 254;
++        data.createdAt == request.time;
+     }
+ 
+-    function isValidEditor(data, editorId) {
+-      return data.uid == editorId &&
++    function isValidEditor(data) {
++      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'permissions', 'grantedBy', 'updatedAt']) &&
++        data.keys().hasOnly(['uid', 'email', 'name', 'role', 'permissions', 'grantedBy', 'updatedAt']) &&
++        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
++        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
++        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+         data.role == 'editor' &&
+-        data.email is string &&
+-        data.email.size() >= 3 && data.email.size() <= 254 &&
+-        data.permissions is list &&
+-        data.permissions.size() >= 1 && data.permissions.size() <= 10;
++        data.permissions is list && data.permissions.size() >= 1 && data.permissions.size() <= 10 &&
++        data.permissions[0] is string &&
++        data.permissions.hasOnly(['manage_stories', 'manage_media', 'manage_hero', 'translate_stories', 'manage_categories']) &&
++        data.grantedBy == request.auth.uid &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidUserAccount(data, userId) {
++      return data.keys().hasAll(['uid', 'name', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
++        data.keys().hasOnly(['uid', 'name', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
++        data.uid == userId &&
++        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
++        (data.preferredLanguage == 'bn' || data.preferredLanguage == 'hi') &&
++        data.createdAt is timestamp &&
++        data.updatedAt is timestamp;
++    }
++
++    function isValidUserPrivateInfo(data, userId) {
++      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
++        data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
++        data.uid == userId &&
++        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
++        (isAdmin() || (request.auth.token.email is string && data.email == request.auth.token.email)) &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidUserEntitlement(data, storyId, userId) {
++      return data.keys().hasAll(['storyId', 'userId', 'remainingListens', 'totalListensUsed', 'updatedAt']) &&
++        data.keys().hasOnly(['storyId', 'userId', 'remainingListens', 'totalListensUsed', 'completedEpisodeIdsInCycle', 'lastOrderId', 'updatedAt']) &&
++        data.storyId == storyId &&
++        data.userId == userId &&
++        data.remainingListens is number && data.remainingListens >= 0 && data.remainingListens <= 100 &&
++        data.totalListensUsed is number && data.totalListensUsed >= 0 && data.totalListensUsed <= 1000 &&
++        (!('completedEpisodeIdsInCycle' in data) || (data.completedEpisodeIdsInCycle is list && data.completedEpisodeIdsInCycle.size() <= 100)) &&
++        (!('lastOrderId' in data) || (data.lastOrderId is string && data.lastOrderId.size() <= 64)) &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidUserProgress(data) {
++      return data.keys().hasAll(['storyId', 'episodeId', 'isTrailer', 'positionSeconds', 'durationSeconds', 'updatedAt']) &&
++        data.keys().hasOnly(['storyId', 'episodeId', 'isTrailer', 'positionSeconds', 'durationSeconds', 'updatedAt']) &&
++        data.storyId is string && data.storyId.size() >= 1 && data.storyId.size() <= 128 && data.storyId.matches('^[a-zA-Z0-9_\\-]+$') &&
++        data.episodeId is string && data.episodeId.size() >= 1 && data.episodeId.size() <= 128 && data.episodeId.matches('^[a-zA-Z0-9_\\-]+$') &&
++        data.isTrailer is bool &&
++        data.positionSeconds is number && data.positionSeconds >= 0 && data.positionSeconds <= 86400 &&
++        data.durationSeconds is number && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidUserFcmToken(data, userId) {
++      return data.keys().hasAll(['uid', 'token', 'platform', 'language', 'createdAt', 'updatedAt']) &&
++        data.keys().hasOnly(['uid', 'token', 'platform', 'language', 'userAgent', 'createdAt', 'updatedAt']) &&
++        data.uid == userId &&
++        data.token is string && data.token.size() >= 10 && data.token.size() <= 512 &&
++        data.platform in ['web', 'android', 'ios'] &&
++        data.language in ['bn', 'hi'] &&
++        (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300)) &&
++        data.createdAt is timestamp &&
++        data.updatedAt is timestamp;
++    }
++
++    function isValidStoryCatalogItem(data, storyId) {
++      return data.keys().hasAll(['id', 'language', 'category', 'title', 'genre', 'coverArt', 'heroArt', 'ticketPriceInr', 'accessPolicy', 'publicationStatus', 'episodes', 'updatedAt']) &&
++        data.keys().hasOnly([
++          'id', 'language', 'category', 'mediaType', 'title', 'subtitle', 'synopsis',
++          'writer', 'narrator', 'genre', 'coverArt', 'heroArt', 'trailerTitle',
++          'trailerDurationLabel', 'trailerDurationSeconds', 'trailerAudioKey',
++          'trailerAudioUrl', 'trailerVideoUrl', 'totalDurationLabel', 'ticketPriceInr',
++          'accessPolicy', 'publicationStatus', 'isFeaturedHero', 'releaseYear',
++          'collections', 'episodes', 'updatedAt'
++        ]) &&
++        data.id == storyId &&
++        data.language in ['bn', 'hi'] &&
++        data.category in ['audio', 'animation', 'films'] &&
++        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
++        data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 100 &&
++        data.coverArt is string && data.coverArt.size() >= 1 && data.coverArt.size() <= 1000 &&
++        data.heroArt is string && data.heroArt.size() >= 1 && data.heroArt.size() <= 1000 &&
++        data.ticketPriceInr is number && data.ticketPriceInr >= 0 && data.ticketPriceInr <= 50000 &&
++        data.accessPolicy in ['ticket_only', 'npass_included', 'both'] &&
++        data.publicationStatus in ['published', 'draft'] &&
++        data.episodes is list && data.episodes.size() <= 100 &&
++        (data.episodes.size() == 0 || (data.episodes[0] is map && data.episodes[0].keys().hasAll(['id', 'title']))) &&
++        data.updatedAt == request.time &&
++        (!('mediaType' in data) || data.mediaType in ['audio', 'video']) &&
++        (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 300)) &&
++        (!('synopsis' in data) || (data.synopsis is string && data.synopsis.size() <= 3000)) &&
++        (!('writer' in data) || (data.writer is string && data.writer.size() >= 1 && data.writer.size() <= 120)) &&
++        (!('narrator' in data) || (data.narrator is string && data.narrator.size() >= 1 && data.narrator.size() <= 120)) &&
++        (!('trailerTitle' in data) || (data.trailerTitle is string && data.trailerTitle.size() >= 1 && data.trailerTitle.size() <= 220)) &&
++        (!('trailerDurationLabel' in data) || (data.trailerDurationLabel is string && data.trailerDurationLabel.size() >= 1 && data.trailerDurationLabel.size() <= 20)) &&
++        (!('trailerDurationSeconds' in data) || (data.trailerDurationSeconds is number && data.trailerDurationSeconds >= 0 && data.trailerDurationSeconds <= 36000)) &&
++        (!('trailerAudioKey' in data) || (data.trailerAudioKey is string && data.trailerAudioKey.size() >= 1 && data.trailerAudioKey.size() <= 140)) &&
++        (!('trailerAudioUrl' in data) || (data.trailerAudioUrl is string && data.trailerAudioUrl.size() <= 1000)) &&
++        (!('trailerVideoUrl' in data) || (data.trailerVideoUrl is string && data.trailerVideoUrl.size() <= 1000)) &&
++        (!('totalDurationLabel' in data) || (data.totalDurationLabel is string && data.totalDurationLabel.size() >= 1 && data.totalDurationLabel.size() <= 30)) &&
++        (!('isFeaturedHero' in data) || data.isFeaturedHero is bool) &&
++        (!('releaseYear' in data) || (data.releaseYear is number && data.releaseYear >= 1900 && data.releaseYear <= 2100)) &&
++        (!('collections' in data) || (data.collections is list && data.collections.size() <= 10 && (data.collections.size() == 0 || data.collections[0] is string)));
++    }
++
++    function isValidCategorySetting(data, categoryId) {
++      return data.keys().hasAll(['id', 'enabledByAdmin', 'updatedBy', 'updatedAt']) &&
++        data.keys().hasOnly(['id', 'enabledByAdmin', 'updatedBy', 'updatedAt']) &&
++        data.id == categoryId &&
++        data.id in ['audio', 'animation', 'films'] &&
++        data.enabledByAdmin is bool &&
++        data.updatedBy == request.auth.uid &&
++        data.updatedAt == request.time;
+     }
+ 
+-    // Stories: readable by signed-in users; writable by signed-in staff
+-    match /stories/{storyId} {
+-      allow get, list: if isSignedIn();
+-      allow create, update: if isSignedIn();
+-      allow delete: if isSignedIn();
++    function isValidPaymentGateway(pg) {
++      return pg is map &&
++        pg.keys().hasAll(['provider', 'enabled', 'keyId', 'keySecret', 'webhookSecret']) &&
++        pg.keys().hasOnly(['provider', 'enabled', 'keyId', 'keySecret', 'webhookSecret']) &&
++        pg.provider in ['cashfree', 'razorpay', 'sandbox'] &&
++        pg.enabled is bool &&
++        pg.keyId is string && pg.keyId.size() <= 200 &&
++        pg.keySecret is string && pg.keySecret.size() <= 300 &&
++        pg.webhookSecret is string && pg.webhookSecret.size() <= 300;
++    }
++
++    function isValidPlatformSetting(data) {
++      return data.keys().hasAll(['key', 'updatedBy', 'updatedAt']) &&
++        data.keys().hasOnly(['key', 'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'paymentGateway', 'updatedBy', 'updatedAt']) &&
++        data.key is string && data.key.size() >= 1 && data.key.size() <= 64 &&
++        (!('nPassMonthlyPriceInr' in data) || (data.nPassMonthlyPriceInr is number && data.nPassMonthlyPriceInr >= 1 && data.nPassMonthlyPriceInr <= 50000)) &&
++        (!('defaultTicketPriceInr' in data) || (data.defaultTicketPriceInr is number && data.defaultTicketPriceInr >= 0 && data.defaultTicketPriceInr <= 50000)) &&
++        (!('maxListensPerPurchase' in data) || (data.maxListensPerPurchase is number && data.maxListensPerPurchase >= 1 && data.maxListensPerPurchase <= 100)) &&
++        (!('paymentGateway' in data) || isValidPaymentGateway(data.paymentGateway)) &&
++        data.updatedBy == request.auth.uid &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidFormatControl(ctrl) {
++      return ctrl is map &&
++        ctrl.keys().hasAll(['enabled', 'desktop', 'mobile']) &&
++        ctrl.keys().hasOnly(['enabled', 'desktop', 'mobile']) &&
++        ctrl.enabled is bool &&
++        ctrl.desktop is bool &&
++        ctrl.mobile is bool;
++    }
++
++    function isValidAdConfiguration(data, settingId) {
++      return settingId in ['draft', 'published'] &&
++        data.keys().hasAll([
++          'enabled', 'version', 'status', 'socialBarScript', 'socialBarMobileScript',
++          'popunderScript', 'popunderMobileScript', 'smartlinkUrl', 'banner320x50Code',
++          'banner320x50DesktopCode', 'banner160x300Code', 'nativeAdCode', 'nativeAdMobileCode',
++          'enabledTypes', 'pages', 'slots', 'devices', 'updatedBy', 'updatedAt'
++        ]) &&
++        data.keys().hasOnly([
++          'enabled', 'version', 'status', 'socialBarScript', 'socialBarMobileScript',
++          'popunderScript', 'popunderMobileScript', 'smartlinkUrl', 'banner320x50Code',
++          'banner320x50DesktopCode', 'banner160x300Code', 'nativeAdCode', 'nativeAdMobileCode',
++          'enabledTypes', 'pages', 'slots', 'devices', 'publishedAt', 'updatedBy', 'updatedAt'
++        ]) &&
++        data.enabled is bool &&
++        data.version is number && data.version >= 1 && data.version <= 1000000 &&
++        data.status == settingId &&
++        data.socialBarScript is string && data.socialBarScript.size() <= 12000 &&
++        data.socialBarMobileScript is string && data.socialBarMobileScript.size() <= 12000 &&
++        data.popunderScript is string && data.popunderScript.size() <= 12000 &&
++        data.popunderMobileScript is string && data.popunderMobileScript.size() <= 12000 &&
++        data.smartlinkUrl is string && data.smartlinkUrl.size() <= 1000 &&
++        data.banner320x50Code is string && data.banner320x50Code.size() <= 12000 &&
++        data.banner320x50DesktopCode is string && data.banner320x50DesktopCode.size() <= 12000 &&
++        data.banner160x300Code is string && data.banner160x300Code.size() <= 12000 &&
++        data.nativeAdCode is string && data.nativeAdCode.size() <= 12000 &&
++        data.nativeAdMobileCode is string && data.nativeAdMobileCode.size() <= 12000 &&
++        data.enabledTypes is map &&
++        data.enabledTypes.keys().hasAll(['banner_320x50', 'banner_160x300', 'native_ad', 'social_bar', 'popunder', 'smartlink']) &&
++        data.enabledTypes.keys().hasOnly(['banner_320x50', 'banner_160x300', 'native_ad', 'social_bar', 'popunder', 'smartlink']) &&
++        isValidFormatControl(data.enabledTypes.banner_320x50) &&
++        isValidFormatControl(data.enabledTypes.banner_160x300) &&
++        isValidFormatControl(data.enabledTypes.native_ad) &&
++        isValidFormatControl(data.enabledTypes.social_bar) &&
++        isValidFormatControl(data.enabledTypes.popunder) &&
++        isValidFormatControl(data.enabledTypes.smartlink) &&
++        data.pages is map &&
++        data.pages.keys().hasAll(['home', 'catalog', 'story_details', 'player']) &&
++        data.pages.keys().hasOnly(['home', 'catalog', 'story_details', 'player']) &&
++        data.pages.home is bool &&
++        data.pages.catalog is bool &&
++        data.pages.story_details is bool &&
++        data.pages.player is bool &&
++        data.slots is map &&
++        data.slots.keys().hasAll(['home_top', 'home_middle', 'home_bottom', 'catalog_inline', 'story_details_top', 'story_details_bottom', 'player_banner']) &&
++        data.slots.keys().hasOnly(['home_top', 'home_middle', 'home_bottom', 'catalog_inline', 'story_details_top', 'story_details_bottom', 'player_banner']) &&
++        data.slots.home_top is bool &&
++        data.slots.home_middle is bool &&
++        data.slots.home_bottom is bool &&
++        data.slots.catalog_inline is bool &&
++        data.slots.story_details_top is bool &&
++        data.slots.story_details_bottom is bool &&
++        data.slots.player_banner is bool &&
++        data.devices is map &&
++        data.devices.keys().hasAll(['desktop', 'mobile']) &&
++        data.devices.keys().hasOnly(['desktop', 'mobile']) &&
++        data.devices.desktop is bool &&
++        data.devices.mobile is bool &&
++        (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64)) &&
++        data.updatedBy == request.auth.uid &&
++        data.updatedAt == request.time;
++    }
++
++    function isValidStoryComment(data, commentId) {
++      return data.keys().hasAll(['id', 'storyId', 'userId', 'authorName', 'authorRole', 'text', 'createdAt', 'updatedAt']) &&
++        data.keys().hasOnly(['id', 'storyId', 'episodeId', 'episodeTitle', 'userId', 'authorName', 'authorRole', 'text', 'createdAt', 'updatedAt']) &&
++        data.id == commentId &&
++        isValidId(data.storyId) &&
++        (!('episodeId' in data) || isValidId(data.episodeId)) &&
++        (!('episodeTitle' in data) || (data.episodeTitle is string && data.episodeTitle.size() <= 200)) &&
++        isValidId(data.userId) &&
++        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
++        data.authorRole in ['listener', 'admin'] &&
++        (data.authorRole == 'listener' || isAdmin()) &&
++        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
++        data.createdAt is timestamp &&
++        data.updatedAt is timestamp;
++    }
++
++    // Owner/Admin registry: read by own admin or other admins; only bootstrapped verified owner can register own doc once
++    match /admins/{userId} {
++      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
++      allow list: if isAdmin();
++      allow create: if isValidId(userId) && isOwner(userId) && isBootstrappedAdmin() && isValidAdminUser(incoming(), userId);
++      allow update, delete: if false;
+     }
+ 
+-    // Categories: readable by anyone; only admins/editors with permission may write
+-    match /categories/{categoryId} {
+-      allow get, list: if categoryId in ['audio', 'animation', 'films'];
+-      allow create, update: if isValidCategory(request.resource.data, categoryId) &&
+-        (isAdmin() || hasEditorPermission('manage_categories'));
+-      allow delete: if isAdmin();
++    // Delegated Editors: managed exclusively by verified Owner/Admin; editors can read their own grant doc
++    match /editors/{userId} {
++      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
++      allow list: if isAdmin();
++      allow create: if isValidId(userId) && isAdmin() && isValidEditor(incoming()) && incoming().uid == userId;
++      allow update: if isValidId(userId) && isAdmin() && isValidEditor(incoming()) &&
++        incoming().uid == existing().uid &&
++        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'permissions', 'grantedBy', 'updatedAt']);
++      allow delete: if isValidId(userId) && isAdmin();
+     }
+ 
+-    // User profiles, private info, entitlements and progress
++    // Listener Profile & User Subcollections (no RBAC role/privilege fields allowed in profile)
+     match /users/{userId} {
+-      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
++      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+       allow list: if isAdmin();
+-      allow create: if isSignedIn() && request.auth.uid == userId &&
+-        isValidUserProfile(request.resource.data, userId);
+-      allow update: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+-      allow delete: if isAdmin();
++      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
++        isValidUserAccount(incoming(), userId) &&
++        incoming().createdAt == request.time &&
++        incoming().updatedAt == request.time;
++      allow update: if isValidId(userId) && isVerifiedUser() &&
++        isValidUserAccount(incoming(), userId) &&
++        incoming().uid == existing().uid &&
++        incoming().createdAt == existing().createdAt &&
++        incoming().updatedAt == request.time && (
++          isAdmin() ||
++          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'preferredLanguage', 'updatedAt']))
++        );
++      allow delete: if isValidId(userId) && isAdmin();
+ 
+       match /private/{docId} {
+-        allow get, write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
++        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
++        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
++        allow create: if isValidId(userId) && docId == 'info' && isVerifiedUser() && isOwner(userId) &&
++          isValidUserPrivateInfo(incoming(), userId);
++        allow update: if isValidId(userId) && docId == 'info' && isVerifiedUser() &&
++          isValidUserPrivateInfo(incoming(), userId) &&
++          incoming().uid == existing().uid && (
++            isAdmin() ||
++            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
++          );
++        allow delete: if isValidId(userId) && docId == 'info' && isAdmin();
+       }
+ 
++      // Server-authoritative 2-listen entitlements: client can read own entitlements; only server/Admin writes
+       match /entitlements/{storyId} {
+-        allow get, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+-        allow create, update: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+-        allow delete: if isAdmin();
++        allow get: if isValidId(userId) && isValidId(storyId) && (isOwner(userId) || isAdmin());
++        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
++        allow create: if isValidId(userId) && isValidId(storyId) && isAdmin() && isValidUserEntitlement(incoming(), storyId, userId);
++        allow update: if isValidId(userId) && isValidId(storyId) && isAdmin() && isValidUserEntitlement(incoming(), storyId, userId) &&
++          incoming().storyId == existing().storyId &&
++          incoming().userId == existing().userId;
++        allow delete: if isValidId(userId) && isValidId(storyId) && isAdmin();
+       }
+ 
++      // Playback resume points: owner and admin can read and sync playback position
+       match /progress/{progressId} {
+-        allow get, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+-        allow create, update: if isSignedIn() && request.auth.uid == userId;
+-        allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
++        allow get: if isValidId(userId) && isValidId(progressId) && (isOwner(userId) || isAdmin());
++        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
++        allow create: if isValidId(userId) && isValidId(progressId) && isVerifiedUser() && (isOwner(userId) || isAdmin()) &&
++          isValidUserProgress(incoming());
++        allow update: if isValidId(userId) && isValidId(progressId) && isVerifiedUser() &&
++          isValidUserProgress(incoming()) &&
++          incoming().storyId == existing().storyId &&
++          incoming().episodeId == existing().episodeId && (
++            isAdmin() ||
++            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['isTrailer', 'positionSeconds', 'durationSeconds', 'updatedAt']))
++          );
++        allow delete: if isValidId(userId) && isValidId(progressId) && (isAdmin() || (isVerifiedUser() && isOwner(userId)));
++      }
++
++      // Web Push FCM registration tokens: owner and admin can read/manage own device tokens
++      match /fcmTokens/{tokenId} {
++        allow get: if isValidId(userId) && isValidId(tokenId) && (isOwner(userId) || isAdmin());
++        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
++        allow create: if isValidId(userId) && isValidId(tokenId) && isVerifiedUser() &&
++          (isOwner(userId) || isAdmin()) &&
++          isValidUserFcmToken(incoming(), userId) &&
++          incoming().createdAt == request.time &&
++          incoming().updatedAt == request.time;
++        allow update: if isValidId(userId) && isValidId(tokenId) && isVerifiedUser() &&
++          isValidUserFcmToken(incoming(), userId) &&
++          incoming().uid == existing().uid &&
++          incoming().createdAt == existing().createdAt &&
++          incoming().updatedAt == request.time && (
++            isAdmin() ||
++            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['token', 'platform', 'language', 'userAgent', 'updatedAt']))
++          );
++        allow delete: if isValidId(userId) && isValidId(tokenId) && (isAdmin() || (isVerifiedUser() && isOwner(userId)));
+       }
+     }
+ 
+-    // Admins: self-registration allowed for verified account creating own doc
+-    match /admins/{adminId} {
+-      allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
+-      allow list: if isAdmin();
+-      allow create: if isSignedIn() && request.auth.uid == adminId &&
+-        isValidAdminDoc(request.resource.data, adminId);
+-      allow update, delete: if isAdmin();
++    // Story Catalog (Published items readable by all; drafts & mutations restricted to Admin / manage_stories Editor)
++    match /stories/{storyId} {
++      allow get: if isValidId(storyId) && (existing().publicationStatus == 'published' || isAdmin() || hasEditorPermission('manage_stories'));
++      allow list: if resource.data.publicationStatus == 'published' || isAdmin() || hasEditorPermission('manage_stories');
++      allow create: if isValidId(storyId) && (isAdmin() || hasEditorPermission('manage_stories')) &&
++        isValidStoryCatalogItem(incoming(), storyId) &&
++        (!('isFeaturedHero' in incoming()) || incoming().isFeaturedHero == false || isAdmin() || hasEditorPermission('manage_hero'));
++      allow update: if isValidId(storyId) &&
++        isValidStoryCatalogItem(incoming(), storyId) &&
++        incoming().id == existing().id && (
++          isAdmin() ||
++          (
++            hasEditorPermission('manage_stories') &&
++            incoming().diff(existing()).affectedKeys().hasOnly([
++              'language', 'category', 'mediaType', 'title', 'subtitle', 'synopsis',
++              'writer', 'narrator', 'genre', 'coverArt', 'heroArt', 'trailerTitle',
++              'trailerDurationLabel', 'trailerDurationSeconds', 'trailerAudioKey',
++              'trailerAudioUrl', 'trailerVideoUrl', 'totalDurationLabel', 'ticketPriceInr',
++              'accessPolicy', 'publicationStatus', 'isFeaturedHero', 'releaseYear',
++              'collections', 'episodes', 'updatedAt'
++            ]) &&
++            (!incoming().diff(existing()).affectedKeys().hasAny(['isFeaturedHero']) || hasEditorPermission('manage_hero'))
++          )
++        );
++      allow delete: if isValidId(storyId) && (isAdmin() || (hasEditorPermission('manage_stories') && existing().publicationStatus == 'draft'));
+     }
+ 
+-    // Editors: managed by admin only
+-    match /editors/{editorId} {
+-      allow get: if isSignedIn() && (request.auth.uid == editorId || isAdmin());
+-      allow list: if isAdmin();
+-      allow create, update: if isAdmin() && isValidEditor(request.resource.data, editorId);
+-      allow delete: if isAdmin();
++    // Category Visibility Settings
++    match /categories/{categoryId} {
++      allow get: if isValidId(categoryId) && categoryId in ['audio', 'animation', 'films'];
++      allow list: if resource.data.id in ['audio', 'animation', 'films'];
++      allow create: if isValidId(categoryId) && (isAdmin() || hasEditorPermission('manage_categories')) &&
++        isValidCategorySetting(incoming(), categoryId);
++      allow update: if isValidId(categoryId) &&
++        isValidCategorySetting(incoming(), categoryId) &&
++        incoming().id == existing().id && (
++          isAdmin() ||
++          (hasEditorPermission('manage_categories') && incoming().diff(existing()).affectedKeys().hasOnly(['enabledByAdmin', 'updatedBy', 'updatedAt']))
++        );
++      allow delete: if isValidId(categoryId) && isAdmin();
+     }
+ 
+-    // Orders: buyer reads own, admin manages all
++    // Order Transactions: readable only by the buyer or Owner/Admin; written strictly by server/Admin
+     match /orders/{orderId} {
+-      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+-      allow create: if isSignedIn();
+-      allow update, delete: if isAdmin();
++      allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
++      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
++      allow write: if false;
+     }
+ 
+-    // Platform settings: admin only
++    // Admin-only platform settings
+     match /settings/{settingId} {
+-      allow get, list: if isAdmin();
++      allow get: if isValidId(settingId) && isAdmin();
++      allow list: if isAdmin();
++      allow create: if isValidId(settingId) && isAdmin() && isValidPlatformSetting(incoming());
++      allow update: if isValidId(settingId) && isAdmin() && isValidPlatformSetting(incoming()) &&
++        incoming().key == existing().key &&
++        incoming().diff(existing()).affectedKeys().hasOnly([
++          'nPassMonthlyPriceInr', 'defaultTicketPriceInr', 'maxListensPerPurchase', 'paymentGateway', 'updatedBy', 'updatedAt'
++        ]);
++      allow delete: if isValidId(settingId) && isAdmin();
++    }
++
++    // Advertisement settings: 'published' is publicly readable by web/PWA; 'draft' and all writes restricted to Admin
++    match /ad_settings/{settingId} {
++      allow get: if isValidId(settingId) && (
++        settingId == 'published' ||
++        (settingId == 'draft' && isAdmin())
++      );
++      allow list: if isAdmin();
++      allow create: if isSignedIn() &&
++        isValidId(settingId) &&
++        settingId in ['draft', 'published'] &&
++        isValidAdConfiguration(incoming(), settingId) &&
++        isAdmin();
++      allow update: if isSignedIn() &&
++        isValidId(settingId) &&
++        settingId in ['draft', 'published'] &&
++        isValidAdConfiguration(incoming(), settingId) &&
++        incoming().status == existing().status &&
++        incoming().diff(existing()).affectedKeys().hasOnly([
++          'enabled', 'version', 'socialBarScript', 'socialBarMobileScript',
++          'popunderScript', 'popunderMobileScript', 'smartlinkUrl', 'banner320x50Code',
++          'banner320x50DesktopCode', 'banner160x300Code', 'nativeAdCode', 'nativeAdMobileCode',
++          'enabledTypes', 'pages', 'slots', 'devices', 'publishedAt', 'updatedBy', 'updatedAt'
++        ]) &&
++        isAdmin();
++      allow delete: if isValidId(settingId) && isAdmin();
++    }
++
++    // Audience Comments: public read per story; verified owner create/edit/delete; Admin can moderate/delete
++    match /comments/{commentId} {
++      allow get: if isValidId(commentId);
++      allow list: if resource.data.storyId is string;
++      allow create: if isValidId(commentId) &&
++        isVerifiedUser() &&
++        isOwner(incoming().userId) &&
++        isValidStoryComment(incoming(), commentId) &&
++        incoming().createdAt == request.time &&
++        incoming().updatedAt == request.time;
++      allow update: if isValidId(commentId) &&
++        isVerifiedUser() &&
++        isValidStoryComment(incoming(), commentId) &&
++        incoming().id == existing().id &&
++        incoming().storyId == existing().storyId &&
++        incoming().userId == existing().userId &&
++        incoming().authorRole == existing().authorRole &&
++        incoming().createdAt == existing().createdAt &&
++        incoming().updatedAt == request.time && (
++          isAdmin() ||
++          (isOwner(existing().userId) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'authorName', 'updatedAt']))
++        );
++      allow delete: if isValidId(commentId) && (isAdmin() || (isVerifiedUser() && isOwner(existing().userId)));
++    }
++
++    // Affiliate Applications: read by owner/admin; writes by server/admin only
++    match /affiliateApplications/{appId} {
++      allow get: if isValidId(appId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliates: read by owner/admin; writes by server/admin only
++    match /affiliates/{affiliateId} {
++      allow get: if isValidId(affiliateId) && (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.firebaseUid == request.auth.uid || isOwner(resource.data.userId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Links: read by owner/admin; writes by server/admin only
++    match /affiliateLinks/{linkId} {
++      allow get: if isValidId(linkId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
++      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Clicks: read by admin only; writes by server only
++    match /affiliateClicks/{clickId} {
++      allow get: if isValidId(clickId) && isAdmin();
++      allow list: if isAdmin();
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Attributions: read by owner/admin; writes by server only
++    match /affiliateAttributions/{attrId} {
++      allow get: if isValidId(attrId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Commissions: read by customer/affiliate owner/admin; writes by server only
++    match /affiliateCommissions/{commissionId} {
++      allow get: if isValidId(commissionId) && (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId) || isAdmin()));
++      allow list: if isAdmin() || (isSignedIn() && (resource.data.customerId == request.auth.uid || isAffiliateOwner(resource.data.affiliateId)));
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Withdrawals: read by owner/admin; writes by server only
++    match /affiliateWithdrawals/{withdrawalId} {
++      allow get: if isValidId(withdrawalId) && (isAffiliateOwner(resource.data.affiliateId) || isAdmin());
++      allow list: if isAdmin() || isAffiliateOwner(resource.data.affiliateId);
++      allow create, update, delete: if false;
++    }
++
++    // Affiliate Settings: read by all signed-in; writes by admin only
++    match /affiliateSettings/{settingId} {
++      allow get: if isSignedIn();
++      allow list: if isSignedIn();
+       allow create, update, delete: if isAdmin();
+     }
++
++    // Affiliate Payment Details: private. All client reads and writes are denied.
++    // Owners and admins access payout data only through authorized server APIs,
++    // where responses are masked or decrypted for payout review.
++    match /affiliatePaymentDetails/{affiliateId} {
++      allow read, write: if false;
++    }
+   }
+ }
