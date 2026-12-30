@@ -462,7 +462,8 @@ function renderStoryDocument(
   const canonicalUrl = `${SITE_ORIGIN}${canonicalPath}`;
   const titleText = `${story.title} – Goppo Kahini`;
   const rawDesc = `${story.subtitle ? `${story.subtitle}. ` : ''}${story.synopsis}`.trim();
-  const descriptionText = truncateDescription(rawDesc, 158);
+  const descriptionText =
+    truncateDescription(rawDesc, 158) || 'এই গল্পটি শুনুন Goppo Kahini-তে।';
   const imageUrl = resolveStoryImageUrl(story.coverArt, assetIndex);
   const langCode = story.language === 'hi' ? 'hi' : 'bn';
   const ogLocale = story.language === 'hi' ? 'hi_IN' : 'bn_IN';

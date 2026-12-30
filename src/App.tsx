@@ -636,6 +636,38 @@ export default function App() {
     };
   }, [authToken, language]);
 
+  // Capture affiliate attribution from ?aff=<shortCode> on story/landing URLs.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authToken) return;
+    const params = new URLSearchParams(window.location.search);
+    const aff = params.get('aff')?.trim();
+    if (!aff || !/^[A-Za-z0-9_-]{4,32}$/.test(aff)) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        await fetch('/api/affiliate/attribute', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ shortCode: aff }),
+        });
+      } catch {
+        // Best-effort; do not block navigation.
+      }
+      if (cancelled) return;
+      params.delete('aff');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
 
   // Real-Time Firestore Listener + PWA Resume Refresh for Published Ad Configuration
   useEffect(() => {

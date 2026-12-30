@@ -3280,8 +3280,61 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
     const storyPath = `/story/${encodeURIComponent(link.storyId)}`;
     const redirectUrl = `${baseUrl}${storyPath}?aff=${encodeURIComponent(shortCode)}`;
+    const canonicalStoryUrl = `${baseUrl}/story/${encodeURIComponent(link.storyId)}`;
 
-    res.redirect(302, redirectUrl);
+    // Resolve the story thumbnail to an absolute HTTPS URL for social preview metadata.
+    const esc = (v: any) => String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    let imageUrl = `${baseUrl}/assets/aistudio/Glossy_Red_Infinity_Ribbon_Logo_2028e914.png`;
+    const coverArt = (story as any)?.coverArt;
+    if (typeof coverArt === 'string' && coverArt.trim()) {
+      const trimmed = coverArt.trim();
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        imageUrl = trimmed;
+      } else {
+        try {
+          const fsMod = await import('node:fs');
+          const pathMod = await import('node:path');
+          const assetsDir = pathMod.join(process.cwd(), 'dist', 'assets');
+          if (fsMod.existsSync(assetsDir)) {
+            const files = fsMod.readdirSync(assetsDir) as string[];
+            const match = files.find((f) => f.startsWith(trimmed) && /\.(jpg|jpeg|png|webp)$/i.test(f));
+            if (match) imageUrl = `${baseUrl}/assets/${match}`;
+          }
+        } catch {
+          // Fall back to default image.
+        }
+        if (imageUrl === `${baseUrl}/assets/aistudio/Glossy_Red_Infinity_Ribbon_Logo_2028e914.png` && trimmed.startsWith('/')) {
+          imageUrl = `${baseUrl}${trimmed}`;
+        }
+      }
+    }
+    const storyTitle = `${(story as any)?.title || link.storyId} – Goppo Kahini`;
+    const rawDesc = `${(story as any)?.subtitle ? (story as any).subtitle + '. ' : ''}${(story as any)?.synopsis || ''}`.trim();
+    const descriptionText = rawDesc.length > 158 ? rawDesc.slice(0, 157).trim() + '…' : rawDesc || 'এই গল্পটি শুনুন Goppo Kahini-তে।';
+
+    // Serve a 302 with social-preview metadata in the body so crawlers that do not
+    // follow redirects (or read the response body) still obtain the correct preview.
+    const html = `<!DOCTYPE html><html lang="bn"><head>` +
+      `<meta charset="utf-8" />` +
+      `<title>${esc(storyTitle)}</title>` +
+      `<meta property="og:type" content="article" />` +
+      `<meta property="og:title" content="${esc(storyTitle)}" />` +
+      `<meta property="og:description" content="${esc(descriptionText)}" />` +
+      `<meta property="og:image" content="${esc(imageUrl)}" />` +
+      `<meta property="og:url" content="${esc(canonicalStoryUrl)}" />` +
+      `<meta name="twitter:card" content="summary_large_image" />` +
+      `<meta name="twitter:title" content="${esc(storyTitle)}" />` +
+      `<meta name="twitter:description" content="${esc(descriptionText)}" />` +
+      `<meta name="twitter:image" content="${esc(imageUrl)}" />` +
+      `<meta http-equiv="refresh" content="0;url=${esc(redirectUrl)}" />` +
+      `</head><body>Redirecting to ${esc((story as any)?.title || link.storyId)}…</body></html>`;
+
+    res.status(302).set('Location', redirectUrl).type('html').send(html);
   });
 
   // GET /api/affiliate/dashboard - affiliate dashboard data
