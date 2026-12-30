@@ -1713,7 +1713,17 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         }
       }
       const customerId = user.firebaseUid || user.id;
-      const attribution = state.affiliateAttributionByCustomer?.[customerId];
+
+      // Enforce attribution expiry if configured.
+      let attribution = state.affiliateAttributionByCustomer?.[customerId];
+      if (attribution) {
+        const attrRecord = Object.values(state.affiliateAttributions || {}).find(
+          (a: any) => a.customerId === customerId && a.isActive,
+        );
+        if (attrRecord?.expiresAt && new Date(attrRecord.expiresAt).getTime() < Date.now()) {
+          attribution = undefined;
+        }
+      }
       if (attribution) {
         const affiliate = state.affiliates?.[attribution];
         const aff = affiliate || Object.values(state.affiliates || {}).find(
@@ -3337,7 +3347,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         const expiryDays = state.affiliateSettings?.attributionExpiryDays;
         const expiresAt = expiryDays && expiryDays > 0
           ? new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString()
-          : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+          : undefined;
         const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
         const anonAttribution: import('./server/affiliateTypes.ts').AffiliateAttribution = {
           id: attrId,
@@ -4354,6 +4364,10 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     const now = new Date().toISOString();
     const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
+    const expiryDays = state.affiliateSettings?.attributionExpiryDays;
+    const expiresAt = expiryDays && expiryDays > 0
+      ? new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString()
+      : undefined;
     const attribution: import('./server/affiliateTypes.ts').AffiliateAttribution = {
       id: attrId,
       customerId,
@@ -4362,6 +4376,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       shortCode,
       storyId: link.storyId,
       attributedAt: now,
+      expiresAt,
       isActive: true,
     };
 
@@ -4543,12 +4558,18 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
     const customerId = user.firebaseUid || user.id;
     const affiliateId = state.affiliateAttributionByCustomer?.[customerId];
-    const affiliate = affiliateId
+    const attrRecord = affiliateId
+      ? Object.values(state.affiliateAttributions || {}).find(
+          (a: any) => a.customerId === customerId && a.isActive,
+        )
+      : null;
+    const expired = Boolean(attrRecord?.expiresAt && new Date(attrRecord.expiresAt).getTime() < Date.now());
+    const affiliate = affiliateId && !expired
       ? Object.values(state.affiliates || {}).find((a) => a.affiliateId === affiliateId)
       : null;
 
     res.json({
-      hasAttribution: Boolean(affiliateId),
+      hasAttribution: Boolean(affiliateId) && !expired,
       affiliateId: affiliateId || null,
       affiliateName: affiliate?.displayName || null,
     });
