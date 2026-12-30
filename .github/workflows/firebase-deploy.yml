@@ -14,8 +14,20 @@ on:
         description: 'Build Docker image and deploy Express backend to Cloud Run'
         type: boolean
         default: false
-      deploy_rules:
-        description: 'Deploy Firestore & Storage Security Rules (requires environment approval)'
+      deploy_firestore_rules:
+        description: 'Deploy Firestore Rules only (requires environment approval)'
+        type: boolean
+        default: false
+      firestore_rules_scope:
+        description: 'Firestore database scope for the Firestore-only rules deployment'
+        type: choice
+        default: named-production
+        options:
+          - named-production
+          - default
+          - both
+      deploy_storage_rules:
+        description: 'Deploy Storage Rules only (separate approval; never part of Firestore deploy)'
         type: boolean
         default: false
 
@@ -419,9 +431,11 @@ jobs:
           channelId: live
           projectId: goppo-kahini
 
-  deploy_security_rules:
+  # Firestore-only rules deployment. Storage rules are never deployed by this job.
+  # Uses explicit per-database config files so each target is named directly.
+  deploy_firestore_rules:
     needs: validate_and_test
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_rules == true
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_firestore_rules == true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -435,10 +449,132 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Deploy Firestore & Storage Security Rules
+      - name: Validate Firestore-only Deployment Configuration
+        env:
+          FIRESTORE_RULES_SCOPE: ${{ inputs.firestore_rules_scope }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const scope = process.env.FIRESTORE_RULES_SCOPE;
+          const configs = {
+            'named-production': {
+              file: 'firebase.firestore-production.json',
+              database: 'ai-studio-goppokahini-8fc50751-41fa-4471-951d-a2defd71fdfb',
+            },
+            default: {
+              file: 'firebase.firestore-default.json',
+              database: '(default)',
+            },
+          };
+          const selected = scope === 'both' ? Object.keys(configs) : [scope];
+          if (selected.length === 0 || selected.some((key) => !(key in configs))) {
+            throw new Error(`Invalid firestore_rules_scope: ${scope}`);
+          }
+          for (const key of selected) {
+            const expected = configs[key];
+            const config = JSON.parse(fs.readFileSync(expected.file, 'utf8'));
+            if (!config.firestore || Array.isArray(config.firestore)) {
+              throw new Error(`${expected.file} must contain one explicit firestore object`);
+            }
+            if (config.firestore.database !== expected.database) {
+              throw new Error(`${expected.file} targets unexpected database: ${config.firestore.database}`);
+            }
+            if (config.firestore.rules !== 'firestore.rules') {
+              throw new Error(`${expected.file} must target firestore.rules`);
+            }
+            if ('storage' in config || 'hosting' in config) {
+              throw new Error(`${expected.file} must not contain storage or hosting targets`);
+            }
+            if (!fs.existsSync(config.firestore.rules)) {
+              throw new Error(`Missing rules file: ${config.firestore.rules}`);
+            }
+            console.log(`Validated Firestore-only target: ${key} -> ${expected.database} (${expected.file})`);
+          }
+          EOF
+
+      - name: Prepare Firebase Service Account File
         env:
           GOOGLE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GOPPO_KAHINI }}
         run: |
+          set -euo pipefail
+          if [ -z "$GOOGLE_SA_JSON" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_GOPPO_KAHINI secret is not configured." >&2
+            exit 1
+          fi
+          SA_FILE="$(mktemp)"
+          chmod 600 "$SA_FILE"
+          printf '%s' "$GOOGLE_SA_JSON" > "$SA_FILE"
+          echo "SA_FILE=${SA_FILE}" >> "$GITHUB_ENV"
+
+      - name: Dry-run Firestore Rules for Named Production Database
+        if: inputs.firestore_rules_scope == 'named-production' || inputs.firestore_rules_scope == 'both'
+        run: |
+          set -euo pipefail
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          npx -y firebase-tools@13 deploy --config firebase.firestore-production.json --only firestore:rules --project goppo-kahini --dry-run --non-interactive
+
+      - name: Dry-run Firestore Rules for Default Database
+        if: inputs.firestore_rules_scope == 'default' || inputs.firestore_rules_scope == 'both'
+        run: |
+          set -euo pipefail
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          npx -y firebase-tools@13 deploy --config firebase.firestore-default.json --only firestore:rules --project goppo-kahini --dry-run --non-interactive
+
+      - name: Deploy Firestore Rules to Named Production Database
+        if: inputs.firestore_rules_scope == 'named-production' || inputs.firestore_rules_scope == 'both'
+        run: |
+          set -euo pipefail
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          npx -y firebase-tools@13 deploy --config firebase.firestore-production.json --only firestore:rules --project goppo-kahini --non-interactive
+
+      - name: Deploy Firestore Rules to Default Database
+        if: inputs.firestore_rules_scope == 'default' || inputs.firestore_rules_scope == 'both'
+        run: |
+          set -euo pipefail
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          npx -y firebase-tools@13 deploy --config firebase.firestore-default.json --only firestore:rules --project goppo-kahini --non-interactive
+
+      - name: Remove Firebase Service Account File
+        if: always()
+        run: |
+          if [ -n "${SA_FILE:-}" ]; then rm -f "$SA_FILE"; fi
+
+  # Separate Storage-only rules deployment. Uses its own manual input and never deploys Firestore rules.
+  deploy_storage_rules:
+    needs: validate_and_test
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_storage_rules == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    environment: production-security-rules
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for Firebase CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate Storage-only Deployment Configuration
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const config = JSON.parse(fs.readFileSync('firebase.json', 'utf8'));
+          if (!config.storage || Array.isArray(config.storage) || config.storage.rules !== 'storage.rules') {
+            throw new Error('firebase.json must contain one storage target using storage.rules');
+          }
+          if (!fs.existsSync(config.storage.rules)) {
+            throw new Error(`Missing Storage rules file: ${config.storage.rules}`);
+          }
+          console.log('Validated Storage-only target: storage.rules');
+          EOF
+
+      - name: Deploy Storage Rules Only
+        env:
+          GOOGLE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GOPPO_KAHINI }}
+        run: |
+          set -euo pipefail
           if [ -z "$GOOGLE_SA_JSON" ]; then
             echo "FIREBASE_SERVICE_ACCOUNT_GOPPO_KAHINI secret is not configured." >&2
             exit 1
@@ -448,4 +584,5 @@ jobs:
           chmod 600 "$SA_FILE"
           printf '%s' "$GOOGLE_SA_JSON" > "$SA_FILE"
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
-          npx -y firebase-tools@13 deploy --only firestore:rules,storage --project goppo-kahini --non-interactive
+          npx -y firebase-tools@13 deploy --only storage --project goppo-kahini --dry-run --non-interactive
+          npx -y firebase-tools@13 deploy --only storage --project goppo-kahini --non-interactive
