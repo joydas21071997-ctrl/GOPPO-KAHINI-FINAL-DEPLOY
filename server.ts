@@ -2005,6 +2005,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         }
 
         try {
+          migrateAnonymousAttribution(req.headers?.cookie, user);
           await grantVerifiedOrderEntitlement(order, user, {
             isSandbox: false,
             gatewayPaymentId: cfPaymentId,
@@ -2115,6 +2116,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     }
 
     try {
+      migrateAnonymousAttribution(req.headers?.cookie, user);
       await grantVerifiedOrderEntitlement(order, user, {
         isSandbox: false,
         gatewayPaymentId,
@@ -2436,6 +2438,56 @@ function isUploadFilePubliclyAccessible(fileName: string): {
 
   const isProdRuntime = (): boolean =>
     process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE || process.env.CLOUD_RUN_JOB);
+
+  const migrateAnonymousAttribution = (cookieHeader: string | undefined, user: any): void => {
+    try {
+      const header = cookieHeader || '';
+      const match = header.match(/(?:^|;\s*)goppo_aff_vid=([^;]+)/);
+      if (!match) return;
+      const visitorId = decodeURIComponent(match[1]).trim();
+      if (!/^[a-f0-9]{16}$/i.test(visitorId)) return;
+      const customerId = user?.firebaseUid || user?.id;
+      if (!customerId) return;
+      if (state.affiliateAttributionByCustomer?.[customerId]) return;
+      const anonCustomerId = `anon_${visitorId}`;
+      const anonAffiliateId = state.affiliateAttributionByCustomer?.[anonCustomerId];
+      if (!anonAffiliateId) return;
+      const anonRecord = Object.values(state.affiliateAttributions || {}).find(
+        (a: any) => a.customerId === anonCustomerId && a.isActive,
+      );
+      if (!anonRecord) return;
+      if (anonRecord.expiresAt && new Date(anonRecord.expiresAt).getTime() < Date.now()) return;
+      const affiliate = Object.values(state.affiliates || {}).find(
+        (a: any) => a.affiliateId === anonAffiliateId,
+      );
+      if (!affiliate || affiliate.status !== 'active') return;
+      if (state.affiliateSettings?.selfReferralPrevention !== false) {
+        if (affiliate.userId === user.id || affiliate.firebaseUid === customerId) return;
+      }
+      const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
+      const attribution: any = {
+        id: attrId,
+        customerId,
+        firebaseUid: user.firebaseUid,
+        affiliateId: affiliate.affiliateId,
+        shortCode: anonRecord.shortCode,
+        storyId: anonRecord.storyId,
+        attributedAt: new Date().toISOString(),
+        expiresAt: anonRecord.expiresAt,
+        isActive: true,
+      };
+      state.affiliateAttributions = state.affiliateAttributions || {};
+      state.affiliateAttributions[attrId] = attribution;
+      if (anonRecord.id && state.affiliateAttributions[anonRecord.id]) {
+        state.affiliateAttributions[anonRecord.id].isActive = false;
+      }
+      state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+      state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+      saveState();
+    } catch {
+      // Best-effort.
+    }
+  };
 
   const applyAffiliateStateSnapshot = (snapshot: Record<string, any>) => {
     state.affiliateApplications = snapshot.affiliateApplications || {};
@@ -3276,6 +3328,41 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       saveState();
     }
 
+    // Create anonymous attribution record so attribution survives anonymous browsing
+    // and is migrated to the real customer on login/purchase (First Valid Attribution Wins).
+    try {
+      const anonCustomerId = `anon_${visitorId}`;
+      if (!state.affiliateAttributionByCustomer?.[anonCustomerId]) {
+        const nowIso = new Date().toISOString();
+        const expiryDays = state.affiliateSettings?.attributionExpiryDays;
+        const expiresAt = expiryDays && expiryDays > 0
+          ? new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString()
+          : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
+        const anonAttribution: import('./server/affiliateTypes.ts').AffiliateAttribution = {
+          id: attrId,
+          customerId: anonCustomerId,
+          affiliateId: affiliate.affiliateId,
+          shortCode,
+          storyId: link.storyId,
+          attributedAt: nowIso,
+          expiresAt,
+          isActive: true,
+        };
+        const m = await import('./server/affiliateFirestore.ts');
+        const ok = await m.saveAffiliateDoc('affiliateAttributions', attrId, anonAttribution);
+        if (ok || !isProdRuntime()) {
+          state.affiliateAttributions = state.affiliateAttributions || {};
+          state.affiliateAttributions[attrId] = anonAttribution;
+          state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+          state.affiliateAttributionByCustomer[anonCustomerId] = affiliate.affiliateId;
+          saveState();
+        }
+      }
+    } catch {
+      // Best-effort; do not block redirect.
+    }
+
     // Set attribution cookie/localStorage hint via redirect URL
     const baseUrl = (process.env.APP_URL || 'https://goppokahini.in').trim().replace(/\/+$/, '');
     const storyPath = `/story/${encodeURIComponent(link.storyId)}`;
@@ -3334,7 +3421,14 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       `<meta http-equiv="refresh" content="0;url=${esc(redirectUrl)}" />` +
       `</head><body>Redirecting to ${esc((story as any)?.title || link.storyId)}…</body></html>`;
 
-    res.status(302).set('Location', redirectUrl).type('html').send(html);
+    const cookieMaxAge = 30 * 24 * 60 * 60;
+    const secureFlag = isProdRuntime() ? '; Secure' : '';
+    const cookieValue = `goppo_aff_vid=${encodeURIComponent(visitorId)}; Path=/; Max-Age=${cookieMaxAge}; SameSite=Lax; HttpOnly${secureFlag}`;
+    res.status(302)
+      .set('Location', redirectUrl)
+      .set('Set-Cookie', cookieValue)
+      .type('html')
+      .send(html.replace('</head>', `<script>try{localStorage.setItem('goppo_aff_vid','${visitorId}');localStorage.setItem('goppo_aff_sc','${shortCode}');}catch(e){}</script></head>`));
   });
 
   // GET /api/affiliate/dashboard - affiliate dashboard data
@@ -4312,6 +4406,131 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     res.json({ ok: true, attributed: true });
   });
 
+  // POST /api/affiliate/attribute/migrate - migrate anonymous attribution to a logged-in customer
+  app.post('/api/affiliate/attribute/migrate', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    if (!(await ensureAffiliateStateFresh(res))) return;
+
+    const visitorId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+    if (!visitorId || !/^[a-f0-9]{16}$/i.test(visitorId)) {
+      res.status(400).json({ error: 'Invalid visitor id.' });
+      return;
+    }
+
+    const customerId = user.firebaseUid || user.id;
+
+    if (state.affiliateAttributionByCustomer?.[customerId]) {
+      res.json({ ok: true, alreadyAttributed: true });
+      return;
+    }
+
+    const anonCustomerId = `anon_${visitorId}`;
+    const anonAffiliateId = state.affiliateAttributionByCustomer?.[anonCustomerId];
+    if (!anonAffiliateId) {
+      res.json({ ok: true, migrated: false });
+      return;
+    }
+
+    const anonRecord = Object.values(state.affiliateAttributions || {}).find(
+      (a: any) => a.customerId === anonCustomerId && a.isActive,
+    );
+    if (!anonRecord) {
+      res.json({ ok: true, migrated: false });
+      return;
+    }
+
+    if (anonRecord.expiresAt && new Date(anonRecord.expiresAt).getTime() < Date.now()) {
+      res.json({ ok: true, migrated: false, reason: 'expired' });
+      return;
+    }
+
+    const affiliate = Object.values(state.affiliates || {}).find(
+      (a: any) => a.affiliateId === anonAffiliateId,
+    );
+    if (!affiliate || affiliate.status !== 'active') {
+      res.json({ ok: true, migrated: false, reason: 'inactive_affiliate' });
+      return;
+    }
+
+    if (state.affiliateSettings?.selfReferralPrevention !== false) {
+      if (affiliate.userId === user.id || affiliate.firebaseUid === customerId) {
+        res.json({ ok: true, migrated: false, reason: 'self_referral' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const attrId = `affattr_${crypto.randomBytes(8).toString('hex')}`;
+    const attribution: import('./server/affiliateTypes.ts').AffiliateAttribution = {
+      id: attrId,
+      customerId,
+      firebaseUid: user.firebaseUid,
+      affiliateId: affiliate.affiliateId,
+      shortCode: anonRecord.shortCode,
+      storyId: anonRecord.storyId,
+      attributedAt: now,
+      expiresAt: anonRecord.expiresAt,
+      isActive: true,
+    };
+
+    try {
+      const m = await import('./server/affiliateFirestore.ts');
+      const txResult = await m.createAttributionTx({
+        customerId,
+        affiliateId: affiliate.affiliateId,
+        attribution,
+      });
+      if (txResult.ok && txResult.created) {
+        state.affiliateAttributions = state.affiliateAttributions || {};
+        state.affiliateAttributions[attrId] = attribution;
+        if (anonRecord.id && state.affiliateAttributions[anonRecord.id]) {
+          state.affiliateAttributions[anonRecord.id].isActive = false;
+          try {
+            await m.saveAffiliateDoc('affiliateAttributions', anonRecord.id, {
+              ...state.affiliateAttributions[anonRecord.id],
+              isActive: false,
+            });
+          } catch {
+            // Best-effort.
+          }
+        }
+        state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+        state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+        saveState();
+        res.json({ ok: true, migrated: true });
+        return;
+      }
+      if (txResult.ok && !txResult.created) {
+        res.json({ ok: true, alreadyAttributed: true });
+        return;
+      }
+      if (m.isProductionRuntime()) {
+        res.status(500).json({ error: 'Failed to persist attribution to database.' });
+        return;
+      }
+    } catch {
+      if (isProdRuntime()) {
+        res.status(500).json({ error: 'Failed to persist attribution to database.' });
+        return;
+      }
+    }
+
+    state.affiliateAttributions = state.affiliateAttributions || {};
+    state.affiliateAttributions[attrId] = attribution;
+    if (anonRecord.id && state.affiliateAttributions[anonRecord.id]) {
+      state.affiliateAttributions[anonRecord.id].isActive = false;
+    }
+    state.affiliateAttributionByCustomer = state.affiliateAttributionByCustomer || {};
+    state.affiliateAttributionByCustomer[customerId] = affiliate.affiliateId;
+    saveState();
+    res.json({ ok: true, migrated: true });
+  });
+
   // GET /api/affiliate/attribution - check if current user has attribution
   app.get('/api/affiliate/attribution', async (req: Request, res: Response) => {
     const user = await resolveAuthenticatedUser(req);
@@ -4457,6 +4676,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       return;
     }
 
+    migrateAnonymousAttribution(req.headers?.cookie, user);
     await grantVerifiedOrderEntitlement(order, user, { isSandbox: true });
     res.json({
       verified: true,

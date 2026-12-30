@@ -668,6 +668,46 @@ export default function App() {
     };
   }, [authToken]);
 
+  // Migrate anonymous affiliate attribution to the logged-in customer.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authToken) return;
+    let visitorId = '';
+    try {
+      visitorId = (window.localStorage.getItem('goppo_aff_vid') || '').trim();
+    } catch {
+      visitorId = '';
+    }
+    if (!visitorId || !/^[a-f0-9]{16}$/i.test(visitorId)) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/affiliate/attribute/migrate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ visitorId }),
+        });
+        if (res.ok) {
+          try {
+            window.localStorage.removeItem('goppo_aff_vid');
+            window.localStorage.removeItem('goppo_aff_sc');
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // Best-effort.
+      }
+      void cancelled;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
 
   // Real-Time Firestore Listener + PWA Resume Refresh for Published Ad Configuration
   useEffect(() => {
