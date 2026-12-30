@@ -1520,6 +1520,9 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
         setStatusBanner('গল্প ও পর্বসমূহ ড্রাফট হিসেবে সরাসরি Firestore-এ সংরক্ষিত হয়েছে!');
       } else {
         let publishBanner = 'গল্প ও সব পর্ব সফলভাবে সরাসরি Firestore-এ প্রকাশিত হয়েছে!';
+        const previousStory = stories.find((s) => s.id === storyId);
+        const previousEpisodeIds = new Set((previousStory?.episodes || []).map((ep) => ep.id));
+        const newEpisodes = parsedEpisodes.filter((ep) => !previousEpisodeIds.has(ep.id));
         if (notifySubscribersOnPublish && isOwnerAdmin) {
           const freshToken = await getFreshAuthToken();
           if (freshToken) {
@@ -1555,6 +1558,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
                   imageUrl: resolvedHttpsCover,
                   storyId,
                   targetLanguage: publishNotifyTargetLang,
+                  notificationKey: `story:${storyId}:${newStoryItem.updatedAt || Date.now()}`,
                 }),
               });
               const notifContentType = notifRes.headers.get('content-type') || '';
@@ -1572,6 +1576,65 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
               }
             } catch {
               publishBanner += ' (গল্প প্রকাশিত হয়েছে, তবে পুশ সার্ভারে সংযোগ করা যায়নি)';
+            }
+          }
+        }
+        // Episode-level notification for newly added episodes on an already-published story.
+        if (newEpisodes.length > 0 && isOwnerAdmin && !notifySubscribersOnPublish) {
+          const freshToken = await getFreshAuthToken();
+          if (freshToken) {
+            try {
+              const storyPath = getStoryPath(newStoryItem);
+              const resolvedHttpsCover =
+                finalCoverArt.startsWith('https://')
+                  ? finalCoverArt
+                  : typeof window !== 'undefined' &&
+                      window.location.origin.startsWith('https://') &&
+                      finalCoverArt.startsWith('/')
+                    ? `${window.location.origin}${finalCoverArt}`
+                    : undefined;
+              const newEp = newEpisodes[0];
+              const notifTitle =
+                newStoryItem.language === 'hi'
+                  ? `नया एपिसोड: ${newEp.title} — ${effectiveTitle}`
+                  : `নতুন পর্ব: ${newEp.title} — ${effectiveTitle}`;
+              const notifBody =
+                newStoryItem.language === 'hi'
+                  ? `${newStoryItem.writer} • ${effectiveGenre} — अभी सुनें Goppo Kahini पर!`
+                  : `${newStoryItem.writer} • ${effectiveGenre} — এখনই শুনুন Goppo Kahini-তে!`;
+              const notifRes = await fetch('/api/admin/notifications/send', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${freshToken}`,
+                },
+                body: JSON.stringify({
+                  title: notifTitle,
+                  body: notifBody,
+                  link: storyPath,
+                  imageUrl: resolvedHttpsCover,
+                  storyId,
+                  targetLanguage: publishNotifyTargetLang,
+                  notificationKey: `episode:${storyId}:${newEp.id}`,
+                }),
+              });
+              const notifContentType = notifRes.headers.get('content-type') || '';
+              if (notifContentType.includes('application/json')) {
+                const notifData = await notifRes.json();
+                if (notifRes.ok) {
+                  if (notifData.skipped) {
+                    publishBanner += ' (এই পর্বের নোটিফিকেশন আগেই পাঠানো হয়েছে)';
+                  } else if (notifData.targetCount > 0) {
+                    publishBanner += ` (পর্ব নোটিফিকেশন: ${notifData.sentCount}/${notifData.targetCount}টি ডিভাইসে পাঠানো হয়েছে)`;
+                  } else {
+                    publishBanner += ' (পর্ব নোটিফিকেশনের জন্য কোনো সাবস্ক্রাইবার টোকেন নেই)';
+                  }
+                } else {
+                  publishBanner += ` (পর্ব নোটিফিকেশন সতর্কতা: ${notifData.error || 'পাঠানো যায়নি'})`;
+                }
+              }
+            } catch {
+              publishBanner += ' (পর্ব প্রকাশিত হয়েছে, তবে পুশ সার্ভারে সংযোগ করা যায়নি)';
             }
           }
         }

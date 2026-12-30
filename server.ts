@@ -116,6 +116,7 @@ interface PersistedState {
   adSettings?: AdSettings;
   adDraftSettings?: AdSettings;
   fcmTokensByUser?: Record<string, StoredFcmTokenRecord[]>;
+  notifiedNotificationKeys?: string[]; // dedup keys for push notifications already sent
   // Affiliate system state
   affiliateApplications?: Record<string, import('./server/affiliateTypes.ts').AffiliateApplication>;
   affiliates?: Record<string, import('./server/affiliateTypes.ts').Affiliate>;
@@ -949,6 +950,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   }
 
+  state.notifiedNotificationKeys = state.notifiedNotificationKeys || [];
   const fcmService = createFcmNotificationService({
     localTokensByUser: state.fcmTokensByUser || (state.fcmTokensByUser = {}),
     saveLocalState: saveState,
@@ -6169,6 +6171,28 @@ Respond with strictly valid JSON in this exact structure:
       return;
     }
 
+    const notificationKey =
+      typeof req.body?.notificationKey === 'string' ? req.body.notificationKey.trim().slice(0, 200) : '';
+    const forceNotify = req.body?.forceNotify === true;
+
+    // Duplicate-notification prevention: skip if this exact publish event was
+    // already notified (unless the caller explicitly forces a re-send).
+    if (notificationKey && !forceNotify && (state.notifiedNotificationKeys || []).includes(notificationKey)) {
+      res.json({
+        skipped: true,
+        reason: 'already_notified',
+        notificationKey,
+        targetCount: 0,
+        sentCount: 0,
+        failureCount: 0,
+        removedInvalidTokens: 0,
+        usedLiveAdminSdk: false,
+        warnings: ['Notification already sent for this publish event.'],
+        results: [],
+      });
+      return;
+    }
+
     try {
       const rawLang = req.body?.targetLanguage;
       const targetLanguage: 'all' | Language =
@@ -6185,6 +6209,24 @@ Respond with strictly valid JSON in this exact structure:
         imageUrl: typeof req.body?.imageUrl === 'string' ? req.body.imageUrl : undefined,
         storyId: typeof req.body?.storyId === 'string' ? req.body.storyId : undefined,
       });
+
+      // Record the notification key only after a (at least partially) successful
+      // send, so a fully-failed or token-less attempt does not permanently block
+      // a legitimate retry.
+      const atLeastPartialSuccess =
+        result.sentCount > 0 || (result.targetCount > 0 && result.failureCount < result.targetCount);
+      if (notificationKey && atLeastPartialSuccess) {
+        state.notifiedNotificationKeys = state.notifiedNotificationKeys || [];
+        if (!state.notifiedNotificationKeys.includes(notificationKey)) {
+          state.notifiedNotificationKeys.push(notificationKey);
+          // Keep the list bounded.
+          if (state.notifiedNotificationKeys.length > 5000) {
+            state.notifiedNotificationKeys = state.notifiedNotificationKeys.slice(-5000);
+          }
+          saveState();
+        }
+      }
+
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to send push notification.';
