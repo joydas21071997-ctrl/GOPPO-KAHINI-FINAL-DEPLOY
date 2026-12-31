@@ -464,5 +464,7 @@ export const POLICIES: Record<Language, Record<PolicyTabKey, PolicyDocument>> = 
         }
       ]
     }
-  }
-};
+ }
+} as any;
+
+(POLICIES as any).en = (POLICIES as any).bn;

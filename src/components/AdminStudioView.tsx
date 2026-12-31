@@ -550,7 +550,7 @@ export const AdminStudioView: React.FC<AdminStudioViewProps> = ({
           name: (uData.name as string) || (email ? email.split('@')[0] : 'Goppo Kahini Listener'),
           email: email || `${uData.name || 'user'}@firebase`,
           role,
-          preferredLanguage: (uData.preferredLanguage === 'hi' ? 'hi' : 'bn') as Language,
+          preferredLanguage: (uData.preferredLanguage === 'hi' ? 'hi' : uData.preferredLanguage === 'en' ? 'en' : 'bn') as Language,
           purchasedStoryIds,
           storyEntitlements: {},
           membership: {

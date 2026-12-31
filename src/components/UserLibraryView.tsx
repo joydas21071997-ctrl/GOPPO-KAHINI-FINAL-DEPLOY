@@ -1010,6 +1010,17 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         >
                           हिंदी
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeLanguage('en')}
+                          className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                            language === 'en'
+                              ? 'bg-[#EF4444] text-white'
+                              : 'bg-white/[0.04] text-[#A69E95] hover:text-[#F5F2EB]'
+                          }`}
+                        >
+                          English
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center justify-between py-2 border-b border-white/[0.04]">

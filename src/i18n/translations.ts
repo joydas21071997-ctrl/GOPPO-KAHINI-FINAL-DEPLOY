@@ -1,4 +1,5 @@
 import type { CollectionKey, ContentCategory, Language } from '../types/content';
+import { EN_TRANSLATIONS } from './translations.en';
 
 export interface UIStrings {
   brandTagline: string;
@@ -750,4 +751,5 @@ export const TRANSLATIONS: Record<Language, UIStrings> = {
       copyright: '© 2026 Goppo Kahini. सर्वाधिकार सुरक्षित।',
     },
   },
+  en: EN_TRANSLATIONS,
 };

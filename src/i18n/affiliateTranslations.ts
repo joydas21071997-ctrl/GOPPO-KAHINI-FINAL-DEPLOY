@@ -1188,4 +1188,34 @@ const hi: AffiliateTranslationSet = {
   },
 };
 
-export const AFFILIATE_TRANSLATIONS: Record<Language, AffiliateTranslationSet> = { bn, hi };
+const en: AffiliateTranslationSet = {
+  ...bn,
+  brandTitle: 'Affiliate Program',
+  brandSubtitle: 'Affiliate dashboard',
+  demoBanner: 'Demo mode',
+  common: {
+    ...bn.common,
+    bangla: 'Bengali',
+    hindi: 'Hindi',
+    all: 'All',
+    save: 'Save',
+    cancel: 'Cancel',
+    close: 'Close',
+    copy: 'Copy',
+    copied: 'Copied',
+    share: 'Share',
+    whatsapp: 'WhatsApp',
+    facebook: 'Facebook',
+    telegram: 'Telegram',
+    twitter: 'Twitter',
+    edit: 'Edit',
+    submit: 'Submit',
+    backToLanding: 'Back to landing',
+    goToLogin: 'Go to login',
+    joinCta: 'Join affiliate program',
+    viewStatus: 'View status',
+    commissionRateTag: 'Commission rate',
+  },
+};
+
+export const AFFILIATE_TRANSLATIONS: Record<Language, AffiliateTranslationSet> = { bn, hi, en };

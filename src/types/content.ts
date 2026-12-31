@@ -1,4 +1,4 @@
-export type Language = 'bn' | 'hi';
+export type Language = 'bn' | 'hi' | 'en';
 
 export type ContentCategory = 'audio' | 'animation' | 'films';
 

@@ -257,6 +257,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <option value="bn" className="bg-[#1F0B0B] text-[#F5F2EB]">বাংলা (BN)</option>
               <option value="hi" className="bg-[#1F0B0B] text-[#F5F2EB]">हिंदी (HI)</option>
+              <option value="en" className="bg-[#1F0B0B] text-[#F5F2EB]">English (EN)</option>
             </select>
           </div>
 

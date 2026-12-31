@@ -129,6 +129,10 @@ const isAutomatedCrawler = (): boolean => {
 
 export default function App() {
   const [language, setLanguage] = useState<Language>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_LANG_KEY) : null;
+    if (saved === 'en') {
+      return 'en';
+    }
     if (typeof window !== 'undefined') {
       const initialRoute = parseLocationToRoute(
         window.location.pathname,
@@ -138,8 +142,8 @@ export default function App() {
       const matchedLang = resolveStoryLanguageForRoute(initialRoute, INITIAL_STORIES);
       if (matchedLang) return matchedLang;
     }
-    const saved = localStorage.getItem(STORAGE_LANG_KEY);
-    return saved === 'hi' ? 'hi' : 'bn';
+    if (saved === 'hi') return 'hi';
+    return 'bn';
   });
 
   const [authToken, setAuthToken] = useState<string | null>(() =>
@@ -459,7 +463,8 @@ export default function App() {
           storiesData,
         );
         const deepLang = resolveStoryLanguageForRoute(currentRoute, storiesData);
-        if (deepLang) {
+        const savedLang = localStorage.getItem(STORAGE_LANG_KEY);
+        if (deepLang && savedLang !== 'en') {
           setLanguage(deepLang);
         }
         if (currentRoute.view === 'episode' && currentRoute.storyId) {
@@ -1062,30 +1067,32 @@ export default function App() {
 
   const handleLanguageChange = (nextLang: Language) => {
     if (nextLang === language) return;
+    const nextContentLanguage = nextLang === 'en' ? 'bn' : nextLang;
     setLanguage(nextLang);
     if (activeRoute.view === 'story') {
       const currentStory = stories.find((s) => s.id === activeRoute.storyId);
-      if (currentStory && currentStory.language !== nextLang) {
+      if (currentStory && currentStory.language !== nextContentLanguage) {
         navigateTo({ view: 'home', category: 'audio' });
       }
     } else if (activeRoute.view === 'episode') {
       const found = findStoryByEpisodeId(activeRoute.episodeId, stories);
-      if (found && found.story.language !== nextLang) {
+      if (found && found.story.language !== nextContentLanguage) {
         navigateTo({ view: 'home', category: 'audio' });
       }
     }
   };
 
   // All published stories for the selected language, sorted newest/updated first
+  const contentLanguage = language === 'en' ? 'bn' : language;
   const publishedLanguageStories = useMemo(() => {
     return [...stories]
-      .filter((s) => s.language === language && s.publicationStatus === 'published')
+      .filter((s) => s.language === contentLanguage && s.publicationStatus === 'published')
       .sort((a, b) => {
         const timeA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
         const timeB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
         return timeB - timeA;
       });
-  }, [stories, language]);
+  }, [stories, contentLanguage]);
 
   const audioStories = useMemo(
     () => publishedLanguageStories.filter((s) => s.category === 'audio'),
@@ -1211,7 +1218,8 @@ export default function App() {
       );
       setActiveRoute(parsed);
       const matchedLang = resolveStoryLanguageForRoute(parsed, storiesRef.current);
-      if (matchedLang) {
+      const savedLang = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_LANG_KEY) : null;
+      if (matchedLang && savedLang !== 'en') {
         setLanguage(matchedLang);
       }
     };

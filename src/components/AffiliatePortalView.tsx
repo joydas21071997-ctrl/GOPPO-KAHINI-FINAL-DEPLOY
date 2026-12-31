@@ -699,6 +699,15 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
             >
               {s.common.hindi}
             </button>
+            <button
+              type="button"
+              onClick={() => onChangeLanguage('en')}
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                language === 'en' ? 'bg-[#8B2EFF] text-white' : 'text-[#C8BEE0] hover:text-white'
+              }`}
+            >
+              English
+            </button>
           </div>
         </div>
       </div>

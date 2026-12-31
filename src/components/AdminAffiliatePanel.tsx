@@ -373,6 +373,15 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
               >
                 {s.common.hindi}
               </button>
+              <button
+                type="button"
+                onClick={() => onChangeLanguage('en')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  language === 'en' ? 'bg-[#8B2EFF] text-white' : 'text-[#C8BEE0] hover:text-white'
+                }`}
+              >
+                English
+              </button>
             </div>
           )}
         </div>
