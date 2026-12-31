@@ -86,7 +86,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       () => {
         setLoading(false);
         setLoadError(
-          language === 'hi'
+          language === 'en' ? 'There was a problem loading the comments.' : language === 'hi'
             ? 'टिप्पणियाँ लोड करने में समस्या हुई।'
             : 'কমেন্ট লোড করতে সমস্যা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।',
         );
@@ -121,7 +121,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       setActionError(
         msg && !msg.startsWith('{')
           ? msg
-          : language === 'hi'
+          : language === 'en' ? 'The comment could not be posted. Please try again.' : language === 'hi'
             ? 'टिप्पणी पोस्ट नहीं हो सकी। कृपया पुनः प्रयास करें।'
             : 'কমেন্ট পোস্ট করা যায়নি। অনুগ্রহ করে আপনার লগইন যাচাই করে আবার চেষ্টা করুন।',
       );
@@ -144,7 +144,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       setEditingText('');
     } catch {
       setActionError(
-        language === 'hi'
+        language === 'en' ? 'The comment could not be updated.' : language === 'hi'
           ? 'टिप्पणी अपडेट नहीं हो सकी।'
           : 'কমেন্ট এডিট সেভ করা যায়নি।',
       );
@@ -161,7 +161,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       await deleteStoryComment(commentId);
     } catch {
       setActionError(
-        language === 'hi'
+        language === 'en' ? 'The comment could not be deleted.' : language === 'hi'
           ? 'टिप्पणी हटाई नहीं जा सकी।'
           : 'কমেন্ট মুছে ফেলা যায়নি।',
       );
@@ -188,15 +188,17 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
               id="audience-comments-heading"
               className="font-editorial text-lg sm:text-xl font-bold text-[#F5F2EB] flex items-center gap-2"
             >
-              <span>{isHi ? 'दर्शकों की टिप्पणियाँ' : 'দর্শকদের মতামত ও কমেন্ট'}</span>
+              <span>{language === 'en' ? 'Audience Comments' : isHi ? 'दर्शकों की टिप्पणियाँ' : 'দর্শকদের মতামত ও কমেন্ট'}</span>
               <span className="font-mono-num text-xs font-semibold px-2 py-0.5 rounded-full bg-white/[0.06] text-[#EF4444]">
                 {displayedComments.length}
               </span>
             </h2>
             <p className="text-xs text-[#9E968F]">
-              {isHi
-                ? 'कहानी सुनने के बाद अपना अनुभव साझा करें'
-                : 'গল্পটি শুনে আপনার কেমন লাগলো তা নিচে লিখে জানান'}
+              {language === 'en'
+                ? 'Share your experience after listening to the story'
+                : isHi
+                  ? 'कहानी सुनने के बाद अपना अनुभव साझा करें'
+                  : 'গল্পটি শুনে আপনার কেমন লাগলো তা নিচে লিখে জানান'}
             </p>
           </div>
         </div>
@@ -212,7 +214,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                   : 'text-[#A69E95] hover:text-[#F5F2EB]'
               }`}
             >
-              {isHi ? 'पूरी कहानी' : 'পুরো গল্প'}
+              {language === 'en' ? 'Whole Story' : isHi ? 'पूरी कहानी' : 'পুরো গল্প'}
             </button>
             <button
               type="button"
@@ -223,7 +225,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                   : 'text-[#A69E95] hover:text-[#F5F2EB]'
               }`}
             >
-              {isHi ? 'यह अध्याय' : 'শুধু এই পর্ব'}
+              {language === 'en' ? 'This Episode' : isHi ? 'यह अध्याय' : 'শুধু এই পর্ব'}
             </button>
           </div>
         )}
@@ -239,16 +241,18 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
               value={newText}
               onChange={(e) => setNewText(e.target.value)}
               placeholder={
-                isHi
-                  ? 'अपनी टिप्पणी यहाँ लिखें...'
-                  : `${episodeTitle ? `"${episodeTitle}" সম্পর্কে ` : ''}আপনার মন্তব্য বা অনুভূতি লিখুন...`
+                language === 'en'
+                  ? 'Write your comment here...'
+                  : isHi
+                    ? 'अपनी टिप्पणी यहाँ लिखें...'
+                    : `${episodeTitle ? `"${episodeTitle}" সম্পর্কে ` : ''}আপনার মন্তব্য বা অনুভূতি লিখুন...`
               }
               className="w-full rounded-xl bg-[#09080B] border border-white/[0.1] focus:border-[#EF4444] px-4 py-3 text-sm text-[#F5F2EB] placeholder:text-[#7D7670] focus:outline-none resize-y min-h-[84px]"
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-[11px] text-[#9E968F]">
-              {isHi ? 'नाम:' : 'পোস্ট হবে:'}{' '}
+              {language === 'en' ? 'Posted as:' : isHi ? 'नाम:' : 'পোস্ট হবে:'}{' '}
               <strong className="text-[#F5F2EB]">
                 {user?.name || fbUser?.displayName || 'Listener'}
               </strong>
@@ -270,12 +274,16 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
               <Send className="h-3.5 w-3.5" />
               <span>
                 {submitting
-                  ? isHi
-                    ? 'पोस्ट हो रहा है...'
-                    : 'পোস্ট হচ্ছে...'
-                  : isHi
-                    ? 'टिप्पणी पोस्ट करें'
-                    : 'কমেন্ট পোস্ট করুন'}
+                  ? language === 'en'
+                    ? 'Posting...'
+                    : isHi
+                      ? 'पोस्ट हो रहा है...'
+                      : 'পোস্ট হচ্ছে...'
+                  : language === 'en'
+                    ? 'Post Comment'
+                    : isHi
+                      ? 'टिप्पणी पोस्ट करें'
+                      : 'কমেন্ট পোস্ট করুন'}
               </span>
             </button>
           </div>
@@ -283,9 +291,11 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       ) : fbUser && !fbUser.emailVerified ? (
         <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-amber-200">
-            {isHi
-              ? 'टिप्पणी पोस्ट करने के लिए कृपया अपने खाते का ईमेल सत्यापित (Verify) करें।'
-              : 'কমেন্ট করার জন্য অনুগ্রহ করে আপনার অ্যাকাউন্টের ইমেইল ভেরিফাই করুন।'}
+            {language === 'en'
+              ? 'Please verify your account email to post a comment.'
+              : isHi
+                ? 'टिप्पणी पोस्ट करने के लिए कृपया अपने खाते का ईमेल सत्यापित (Verify) करें।'
+                : 'কমেন্ট করার জন্য অনুগ্রহ করে আপনার অ্যাকাউন্টের ইমেইল ভেরিফাই করুন।'}
           </p>
           {onRequireLogin && (
             <button
@@ -293,14 +303,16 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
               onClick={onRequireLogin}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-xs font-semibold text-amber-200 shrink-0 cursor-pointer"
             >
-              <span>{isHi ? 'प्रोफ़ाइल देखें' : 'অ্যাকাউন্টে যান'}</span>
+              <span>{language === 'en' ? 'View Profile' : isHi ? 'प्रोफ़ाइल देखें' : 'অ্যাকাউন্টে যান'}</span>
             </button>
           )}
         </div>
       ) : (
         <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-[#B6ABA1]">
-            {isHi
+{language === 'en'
+              ? 'Please log in with Google or email to comment.'
+              : isHi
               ? 'टिप्पणी करने के लिए कृपया Google या ईमेल से लॉगिन करें।'
               : 'গল্প নিয়ে কমেন্ট করতে অনুগ্রহ করে আপনার অ্যাকাউন্ট দিয়ে লগইন করুন।'}
           </p>
@@ -311,7 +323,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#B91C1C] hover:brightness-110 text-white text-xs font-semibold shrink-0 cursor-pointer shadow-sm"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>{isHi ? 'लॉगिन करें' : 'কমেন্ট করতে লগইন করুন'}</span>
+              <span>{language === 'en' ? 'Log in to comment' : isHi ? 'लॉगिन करें' : 'কমেন্ট করতে লগইন করুন'}</span>
             </button>
           )}
         </div>
@@ -332,17 +344,19 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
       {/* Comments List */}
       {loading ? (
         <div className="py-6 text-center text-xs text-[#9E968F]">
-          {isHi ? 'टिप्पणियाँ लोड हो रही हैं...' : 'কমেন্ট লোড হচ্ছে...'}
+          {language === 'en' ? 'Loading comments...' : isHi ? 'टिप्पणियाँ लोड हो रही हैं...' : 'কমেন্ট লোড হচ্ছে...'}
         </div>
       ) : displayedComments.length === 0 ? (
         <div className="rounded-xl bg-white/[0.02] border border-white/[0.05] p-6 text-center space-y-1">
           <p className="text-sm font-medium text-[#C8BFB5]">
-            {isHi ? 'अभी तक कोई टिप्पणी नहीं है' : 'এখনো কোনো কমেন্ট নেই'}
+            {language === 'en' ? 'No comments yet' : isHi ? 'अभी तक कोई टिप्पणी नहीं है' : 'এখনো কোনো কমেন্ট নেই'}
           </p>
           <p className="text-xs text-[#7D7670]">
-            {isHi
-              ? 'पहली टिप्पणी लिखकर चर्चा शुरू करें!'
-              : 'প্রথম দর্শক হিসেবে আপনার মতামত লিখুন!'}
+            {language === 'en'
+              ? 'Be the first to share your thoughts!'
+              : isHi
+                ? 'पहली टिप्पणी लिखकर चर्चा शुरू करें!'
+                : 'প্রথম দর্শক হিসেবে আপনার মতামত লিখুন!'}
           </p>
         </div>
       ) : (
@@ -389,7 +403,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                       </div>
                       <p className="text-[11px] text-[#7D7670]">
                         {formatCommentTime(c.createdAtMs, language)}
-                        {isEdited ? (isHi ? ' · (संपादित)' : ' · (সম্পাদিত)') : ''}
+                        {isEdited ? (language === 'en' ? ' · (edited)' : isHi ? ' · (संपादित)' : ' · (সম্পাদিত)') : ''}
                       </p>
                     </div>
                   </div>
@@ -404,7 +418,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                             setEditingText(c.text);
                           }}
                           className="p-1.5 rounded-lg text-[#9E968F] hover:text-[#F5F2EB] hover:bg-white/[0.06] transition-colors cursor-pointer"
-                          title={isHi ? 'संपादित करें' : 'এডিট করুন'}
+                          title={language === 'en' ? 'Edit' : isHi ? 'संपादित करें' : 'এডিট করুন'}
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -415,7 +429,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                           disabled={deletingId === c.id}
                           onClick={() => void handleDelete(c.id)}
                           className="p-1.5 rounded-lg text-[#9E968F] hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer disabled:opacity-40"
-                          title={isHi ? 'हटाएँ' : 'ডিলিট করুন'}
+                          title={language === 'en' ? 'Delete' : isHi ? 'हटाएँ' : 'ডিলিট করুন'}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -443,7 +457,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] text-xs text-[#B6ABA1] hover:text-white cursor-pointer"
                       >
                         <X className="h-3 w-3" />
-                        <span>{isHi ? 'रद्द करें' : 'বাতিল'}</span>
+                        <span>{language === 'en' ? 'Cancel' : isHi ? 'रद्द करें' : 'বাতিল'}</span>
                       </button>
                       <button
                         type="button"
@@ -452,7 +466,7 @@ export const StoryCommentsSection: React.FC<StoryCommentsSectionProps> = ({
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#EF4444] text-xs font-semibold text-white hover:brightness-110 disabled:opacity-40 cursor-pointer"
                       >
                         <Check className="h-3 w-3" />
-                        <span>{isHi ? 'सहेजें' : 'সেভ করুন'}</span>
+                        <span>{language === 'en' ? 'Save' : isHi ? 'सहेजें' : 'সেভ করুন'}</span>
                       </button>
                     </div>
                   </div>

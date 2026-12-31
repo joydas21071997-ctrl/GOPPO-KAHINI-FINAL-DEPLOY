@@ -1189,33 +1189,422 @@ const hi: AffiliateTranslationSet = {
 };
 
 const en: AffiliateTranslationSet = {
-  ...bn,
-  brandTitle: 'Affiliate Program',
-  brandSubtitle: 'Affiliate dashboard',
-  demoBanner: 'Demo mode',
-  common: {
-    ...bn.common,
-    bangla: 'Bengali',
-    hindi: 'Hindi',
-    all: 'All',
-    save: 'Save',
-    cancel: 'Cancel',
-    close: 'Close',
-    copy: 'Copy',
-    copied: 'Copied',
-    share: 'Share',
-    whatsapp: 'WhatsApp',
-    facebook: 'Facebook',
-    telegram: 'Telegram',
-    twitter: 'Twitter',
-    edit: 'Edit',
-    submit: 'Submit',
-    backToLanding: 'Back to landing',
-    goToLogin: 'Go to login',
-    joinCta: 'Join affiliate program',
-    viewStatus: 'View status',
-    commissionRateTag: 'Commission rate',
+  "brandTitle": "Goppo Kahini Affiliate Program",
+  "brandSubtitle": "15% commission on the sale of the first eligible Story Ticket · Bengali and Hindi Partner Portal",
+  "demoBanner": "Demo Preview Mode: All the statistics, clicks, commissions, and withdrawal information below are sample data. The actual account will be displayed once the backend integration is completed.",
+  "previewModeLabel": "Preview status (Demo):",
+  "previewModes": {
+    "public": "Public / Did not apply",
+    "draft": "Drafts",
+    "pending": "Pending",
+    "under_review": "Under review",
+    "approved": "Approved (Active Demo)",
+    "rejected": "Denied",
+    "suspended": "Suspended"
   },
+  "previewReset": "Demo Reset",
+  "common": {
+    "bangla": "Bangla",
+    "hindi": "Hindi",
+    "all": "All",
+    "save": "Save",
+    "cancel": "Cancel",
+    "close": "Close",
+    "copy": "Copy",
+    "copied": "Copied",
+    "share": "Share",
+    "whatsapp": "WhatsApp",
+    "facebook": "Facebook",
+    "telegram": "Telegram",
+    "twitter": "X",
+    "edit": "Edit Announcements",
+    "submit": "SUBMIT",
+    "backToLanding": "Go back to program details",
+    "goToLogin": "Log in / Go to Account",
+    "joinCta": "Join the Affiliate Program",
+    "viewStatus": "View application status",
+    "commissionRateTag": "15% commission"
+  },
+  "statuses": {
+    "draft": "Drafts",
+    "pending": "Waiting",
+    "under_review": "Under review",
+    "approved": "Approved",
+    "rejected": "Denied",
+    "suspended": "Suspended"
+  },
+  "commissionStatuses": {
+    "pending": "Waiting",
+    "approved": "Approved",
+    "available": "Removable",
+    "reversed": "Reversed"
+  },
+  "refundStatuses": {
+    "none": "Don't love me because my family Not have",
+    "refunded": "Refunded",
+    "reversed": "Reversed"
+  },
+  "withdrawalStatuses": {
+    "pending": "Waiting",
+    "under_review": "Under review",
+    "approved": "Approved",
+    "rejected": "Denied",
+    "paid": "Paid"
+  },
+  "tabs": {
+    "landing": "Program Overview",
+    "register": "Application Form",
+    "status": "Application Status",
+    "dashboard": "Dashboard",
+    "links": "My Story Link",
+    "commissions": "Commission History",
+    "payments": "PAYMENT INFORMATION",
+    "withdraw": "_Raise",
+    "profile": "Not Queried"
+  },
+  "landing": {
+    "heroTitle": "Share Goppo Kahini's story, earn 15% on every eligible sale",
+    "heroSubtitle": "Transparent partner program for Bengali and Hindi audio stories. Start earning by creating separate short referral links for each story after admin approval.",
+    "primaryCta": "Join the Affiliate Program",
+    "secondaryCta": "View application status",
+    "highlights": [
+      {
+        "label": "Eligible commission rate",
+        "value": "15"
+      },
+      {
+        "label": "Type of commission",
+        "value": "Once per customer"
+      },
+      {
+        "label": "Link Format",
+        "value": "Story-based short links"
+      },
+      {
+        "label": "Approval Process",
+        "value": "Admin Verification"
+      }
+    ],
+    "whatTitle": "What is an affiliate program?",
+    "whatBody": "This is an invitation- and approval-based partner program. You can earn a 15% commission on the first eligible story ticket sale by sharing Goppo Kahini's favorite stories in your YouTube, Instagram, Facebook, Telegram, or WhatsApp community. Regular logged-in users do not automatically become affiliates.",
+    "howTitle": "HOW IT WORKS",
+    "howSteps": [
+      {
+        "step": "01",
+        "title": "Submit application",
+        "detail": "Log in and apply using your name, contact details, and social media profiles in a separate application form. No payment information is collected before approval."
+      },
+      {
+        "step": "02",
+        "title": "Admin Review and Approval",
+        "detail": "The application will be in Pending / Under Review status. If approved after verification, a unique Affiliate ID will be provided."
+      },
+      {
+        "step": "03",
+        "title": "Create story-based short links",
+        "detail": "Choose any story from the list of published stories and create and share your own short link."
+      },
+      {
+        "step": "04",
+        "title": "Track and withdraw commissions",
+        "detail": "Only the first eligible ticket purchase that is backend-verified is eligible for a 15% commission, which can then be requested for withdrawal."
+      }
+    ],
+    "rulesTitle": "Basic Commission Policy",
+    "rules": [
+      "15% commission applies only to the first eligible successful Story Ticket purchase by the referred customer.",
+      "No additional commission will be paid on the next purchase by the same customer.",
+      "N Pass is not covered by the Purchase Commission.",
+      "Pending or Failed payments are not eligible for commission.",
+      "If refunded, the corresponding commission will be reversed.",
+      "Only backend-verified Cashfree payments will be considered final."
+    ],
+    "promoteStoriesTitle": "Promote separate stories",
+    "promoteStoriesBody": "Approved affiliates can create separate unique short links for each published story. It does not display any internal database ID, and the clicks, unique clicks, and sales for each link can be viewed separately.",
+    "exampleLinkLabel": "Example Short Link (Sample)",
+    "exampleLinkNote": "The above link is shown only as an example.",
+    "approvalNoteTitle": "Important Approval Note",
+    "approvalNoteBody": "Creating a regular account or logging in to Goppo Kahini does not make someone an affiliate. No referral link or dashboard is activated until the admin approves it after the application is submitted."
+  },
+  "register": {
+    "heading": "Affiliate Application Form",
+    "subheading": "After submitting the application, it will be added to the admin review list.",
+    "authRequiredTitle": "Log in before applying",
+    "authRequiredBody": "You must be logged in to your Goppo Kahini account to submit an affiliate application. Affiliate access will not be automatically enabled upon logging in.",
+    "authRequiredButton": "Go to the Login / Registration page",
+    "alreadyActiveTitle": "Your affiliate account is already active",
+    "alreadyActiveBody": "You can directly use the dashboard and story-based short links.",
+    "openDashboardBtn": "Open the dashboard",
+    "submittedExactMessage": "Your Affiliate Application has been submitted and is under review.",
+    "submittedSubnote": "Your affiliate application has been successfully submitted and is under review. Your Affiliate ID and dashboard will be activated once approved by the admin.",
+    "fullNameLabel": "Full Name",
+    "fullNamePlaceholder": "Enter your full name",
+    "emailLabel": "Email Address",
+    "emailPlaceholder": "you@example.com",
+    "mobileLabel": "Mobile Number *",
+    "mobilePlaceholder": "10-digit mobile number",
+    "languageLabel": "Preferred language",
+    "socialLabel": "Promotional / Social Media Information (Optional)",
+    "socialPlaceholder": "Links to YouTube channels, Instagram, Facebook pages, or Telegram groups",
+    "paymentMethodLabel": "Payment Method *",
+    "methodUpi": "UPI ID",
+    "methodBank": "Bank Account",
+    "upiLabel": "UPI ID *",
+    "upiPlaceholder": "example@okaxis",
+    "bankHolderLabel": "Accountholder Name: <x id=\"1\"/>",
+    "bankNumberLabel": "Bank Account",
+    "bankIfscLabel": "IFSC Code",
+    "bankNameLabel": "Bank name",
+    "termsLabel": "I agree to the terms and conditions of the Goppo Kahini Affiliate Program and the 15% one-time eligible commission policy.",
+    "saveDraftBtn": "Save draft",
+    "submitAppBtn": "Submit application",
+    "draftSavedMsg": "Your application has been saved as a draft.",
+    "errors": {
+      "fullNameRequired": "Must provide full name",
+      "emailInvalid": "Enter a valid email address.",
+      "mobileInvalid": "Enter a valid 10-digit mobile number.",
+      "upiInvalid": "Enter the correct UPI ID (e.g., name@okaxis).",
+      "bankIncomplete": "Fill in all the required information for the bank account.",
+      "termsRequired": "Agree to the terms and conditions to submit the application."
+    }
+  },
+  "statusPage": {
+    "heading": "Status of Affiliate Application",
+    "notAppliedTitle": "No application has been submitted yet",
+    "notAppliedBody": "Fill out a separate application form to become an affiliate and submit it for admin approval.",
+    "submittedDateLabel": "Submission Date",
+    "approvedDateLabel": "Date Authorised",
+    "affiliateIdLabel": "Affiliate ID",
+    "assignedAfterApproval": "Will be determined after approval",
+    "reasonLabel": "Admin Note / Reason",
+    "draftTitle": "Your application is still in draft status.",
+    "draftBody": "Complete the application and submit it for review.",
+    "continueAppBtn": "Complete the application",
+    "pendingTitle": "Your request is pending approval",
+    "pendingBody": "Your Affiliate Application has been submitted and is under review. You will get updates here once the admin team finishes verifying the information.",
+    "pendingLockNote": "Due to security policies, no referral links, active tools, or withdrawable balances will be displayed until the application is approved.",
+    "underReviewTitle": "Your application is under review",
+    "underReviewBody": "The admin team is verifying your contact and payment information. Once the approval is completed, the dashboard and short link will open automatically.",
+    "approvedTitle": "Welcome! Your affiliate account has been approved.",
+    "approvedBody": "The feature to create your dashboard and story-based short referral links is now active.",
+    "openDashboardBtn": "Visit Dashboard",
+    "openLinksBtn": "Open my story link",
+    "rejectedTitle": "Your application has been rejected.",
+    "rejectedBody": "Affiliate benefits are currently suspended for this account.",
+    "suspendedTitle": "Your affiliate account has been suspended",
+    "suspendedBody": "All active referrals and withdrawal facilities are temporarily suspended due to policy review."
+  },
+  "dashboard": {
+    "heading": "Affiliate Dashboard",
+    "subheading": "Summary of your overall performance as an approved partner.",
+    "affiliateIdLabel": "Affiliate ID",
+    "commissionRuleNote": "Commission rate: 15% one-time commission on the first eligible successful Story Ticket purchase",
+    "metrics": {
+      "totalClicks": "Total Clicks",
+      "uniqueClicks": "Unique Click",
+      "referredCustomers": "Referred customer",
+      "eligibleSales": "Qualified sales",
+      "conversionRate": "Conversion Rate",
+      "pendingEarnings": "Accrued income",
+      "availableEarnings": "Withdrawable income",
+      "lifetimeEarnings": "Total lifetime income"
+    },
+    "quickLinksBtn": "Create my story link",
+    "quickWithdrawBtn": "Request a withdrawal",
+    "recentActivityTitle": "Recent Activities",
+    "emptyActivity": "There are no recent activities yet."
+  },
+  "links": {
+    "heading": "My Story Links",
+    "subheading": "Select published stories and create a unique short referral link for each story.",
+    "pickerTitle": "Create new story-based short links",
+    "pickerPlaceholder": "Select published stories...",
+    "generateBtn": "Create a short link",
+    "alreadyExistsMsg": "You already have a short link created for this story.",
+    "generatedMsg": "The new unique short referral link has been created successfully.",
+    "securityNote": "No internal database ID is disclosed in the public link. Format: goppokahini.in/r/<shortCode>",
+    "tableTitle": "List of created short links",
+    "emptyTable": "No short link for the story has been created yet.",
+    "shareMessagePrefix": "Listen to this wonderful story on Goppo Kahini:",
+    "cols": {
+      "story": "Title of the story",
+      "shortLink": "Short Referral Link",
+      "createdAt": "Date Created",
+      "totalClicks": "Total clicks",
+      "uniqueClicks": "Unique click",
+      "eligibleSales": "Eligible sales",
+      "conversionRate": "Conversion",
+      "status": "State",
+      "actions": "Copy and Share"
+    },
+    "statusActive": "Active",
+    "statusPaused": "Suspended"
+  },
+  "commissions": {
+    "heading": "Commission History",
+    "subheading": "15% commission based on the story and refund/reversal status.",
+    "empty": "No commission records have been found yet.",
+    "rulesTitle": "Rules for commission calculation",
+    "rules": [
+      "A 15% commission will be earned only on the first eligible successful Story Ticket purchase by the referred customer.",
+      "No additional commission will be added to the next purchase by the same customer.",
+      "The purchase of N Pass will be outside the scope of this program.",
+      "Pending or Failed payments are not eligible for commission.",
+      "If the customer receives a refund, the corresponding commission will be reversed.",
+      "Final commission is approved only for backend-verified Cashfree payments."
+    ],
+    "cols": {
+      "story": "Title of the story",
+      "ticketPrice": "Ticket price",
+      "rate": "Rate",
+      "amount": "Commission",
+      "date": "Date of purchase",
+      "commissionStatus": "Commission status",
+      "refundStatus": "Refund / Reversal"
+    }
+  },
+  "withdraw": {
+    "heading": "Lifting management",
+    "subheading": "Send requests only from the approved withdrawable balance.",
+    "availableLabel": "Withdrawable balance",
+    "pendingExcludedNote": "Pending commissions are not included in the withdrawable balance.",
+    "minPolicyLabel": "Minimum withdrawal limit",
+    "minNotConfigured": "Not yet determined by the admin",
+    "amountLabel": "Withdrawal Amount (INR) *",
+    "amountPlaceholder": "Enter Quantity",
+    "methodLabel": "Payment method",
+    "detailsLabel": "Payment Information",
+    "submitBtn": "Submit a withdrawal request",
+    "successMsg": "The withdrawal request has been successfully submitted and is in Pending status.",
+    "missingBannerExact": "Please add your payment details before submitting a withdrawal request.",
+    "missingBannerSub": "Add your UPI or bank details in the \"Payment Information\" section before sending a withdrawal request.",
+    "goToPaymentsBtn": "Add payment information",
+    "historyTitle": "Withdrawal request history",
+    "emptyHistory": "There are no withdrawal requests yet.",
+    "cols": {
+      "requestId": "Request ID",
+      "amount": "Quantity",
+      "method": "Medium",
+      "destination": "Payment Information",
+      "date": "Date",
+      "status": "State"
+    },
+    "errors": {
+      "amountInvalid": "Enter the correct positive amount.",
+      "exceedsAvailable": "The requested amount cannot exceed the withdrawable balance.",
+      "belowAdminMin": "Admin-set minimum withdrawal limit:",
+      "missingDetails": "Please add your payment details before submitting a withdrawal request."
+    }
+  },
+  "payments": {
+    "heading": "Payment Details",
+    "subheading": "Personal withdrawal information of the authorized account holder — Add or edit UPI and bank information here.",
+    "privacyNote": "Privacy Note: Your UPI and bank information is encrypted and stored in the backend, and only you and authorized admins can view it. The bank account number is shown masked on the dashboard.",
+    "preferredLabel": "Preferred withdrawal method",
+    "notAddedYet": "Not added yet",
+    "upiSectionTitle": "UPI Payment",
+    "bankSectionTitle": "Bank transfer",
+    "addEditBtn": "Add / Edit Payment Information",
+    "saveBtn": "Save payment information",
+    "savedMsg": "Your payment information has been successfully saved.",
+    "savedSummaryTitle": "Saved Payment Method (Masked Preview)",
+    "accountMaskedLabel": "Account Number (Masked)",
+    "clearUpiBtn": "Remove UPI",
+    "clearBankBtn": "Remove bank information",
+    "errors": {
+      "upiInvalid": "Enter the correct UPI ID (e.g., name@okaxis).",
+      "bankIncomplete": "Fill in all the details of the bank account (holder's name, number, IFSC and bank name).",
+      "preferredMissing": "Fill in its details before selecting it as the preferred withdrawal method."
+    }
+  },
+  "profile": {
+    "heading": "Affiliate Profile",
+    "subheading": "Manage your personal, contact, and payment information.",
+    "affiliateIdLabel": "Affiliate ID",
+    "accountStatusLabel": "Account Status",
+    "emailLabel": "Email",
+    "fullNameLabel": "Full Name",
+    "mobileLabel": "Mobile Number",
+    "languageLabel": "Preferred language",
+    "socialLabel": "Promotional / Social Media Information",
+    "paymentMethodLabel": "Payment Method",
+    "savedMsg": "Profile information has been successfully updated."
+  },
+  "admin": {
+    "heading": "Affiliate Management (Admin Studio)",
+    "subheading": "Approval of applications, story-based referral statistics, commission liabilities and withdrawal management.",
+    "demoNote": "Demo Store Mode: These changes are only being saved in the current browser preview (no Firestore writes).",
+    "tabs": {
+      "overview": "Overview",
+      "affiliates": "Application and Affiliates",
+      "storyStats": "Story-based statistics",
+      "withdrawals": "Withdrawal request",
+      "commissions": "Commission and Refund",
+      "settings": "Policy Settings"
+    },
+    "metrics": {
+      "totalAffiliates": "Total Accounts",
+      "pendingQueue": "Pending / Under Review",
+      "eligibleSales": "Total eligible sales",
+      "commissionRate": "Commission rate",
+      "pendingLiability": "Contingent liabilities",
+      "availableLiability": "Contingent liabilities",
+      "totalPaidOut": "Total Paid",
+      "minWithdrawal": "Minimum withdrawal"
+    },
+    "notSet": "Not specified",
+    "searchPlaceholder": "Search by name, email, or Affiliate ID...",
+    "noMatches": "No information was found.",
+    "cols": {
+      "affiliate": "Affiliate",
+      "contact": "Communication",
+      "payment": "Payment Information",
+      "performance": "Clicks / Sales",
+      "earnings": "Withdrawable / Total",
+      "status": "State",
+      "actions": "Action",
+      "story": "Title of the story",
+      "linksCount": "Total Links",
+      "totalClicks": "Total Clicks",
+      "uniqueClicks": "Unique click",
+      "sales": "Eligible sales",
+      "amount": "Quantity",
+      "requested": "Date"
+    },
+    "actions": {
+      "viewDetails": "Details",
+      "underReview": "Take it for review",
+      "approve": "Accept",
+      "reject": "& Reject",
+      "suspend": "& URL:",
+      "reactivate": "Re-activate",
+      "markPaid": "Mark as paid",
+      "saveSettings": "Save settings",
+      "clearMin": "Remove Limits"
+    },
+    "detailsModal": {
+      "title": "Application Details",
+      "socialLabel": "Social / Promotional Information",
+      "noneProvided": "Invalid `role` specified.",
+      "termsAccepted": "Agreement to the Terms and Conditions",
+      "appliedAt": "Application Date",
+      "approvedAt": "Date Authorised",
+      "reasonInputLabel": "Status Note / Reason (Optional)",
+      "reasonPlaceholder": "Enter the reason for rejection or suspension..."
+    },
+    "settings": {
+      "title": "Commission and Withdrawal Configuration",
+      "subtitle": "The minimum withdrawal limit is never fixed in the code — the admin will set it from here.",
+      "rateLabel": "Commission percentage (%)",
+      "minWithdrawLabel": "Minimum withdrawal amount (INR, optional)",
+      "minWithdrawPlaceholder": "If left blank, there will be no minimum limit",
+      "minWithdrawHint": "If left blank and saved, the minimum limit will be shown as \"not set.\"",
+      "savedMsg": "Policy settings have been successfully updated.",
+      "rateError": "The commission rate must be between 1% and 50%.",
+      "minError": "The minimum withdrawal limit must be a positive number."
+    },
+    "actionUpdatedPrefix": "has updated the"
+  }
 };
 
 export const AFFILIATE_TRANSLATIONS: Record<Language, AffiliateTranslationSet> = { bn, hi, en };

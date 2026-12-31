@@ -251,7 +251,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
         setStoredNotificationChoice('accepted');
         setFeedback({
           text:
-            language === 'hi'
+            language === 'en' ? 'Notifications are enabled! You will be notified as soon as a new story arrives.' : language === 'hi'
               ? 'नोटिफिकेशन चालू हो गए! नई कहानी आते ही आपको सूचना मिलेगी।'
               : 'নোটিফিকেশন চালু হয়েছে! নতুন গল্প এলেই সাথে সাথে আপডেট পাবেন।',
           tone: 'success',
@@ -262,7 +262,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
         setStoredNotificationChoice('accepted');
         setFeedback({
           text:
-            language === 'hi'
+            language === 'en' ? 'Your permission has been saved.' : language === 'hi'
               ? 'आपकी अनुमति सहेज ली गई है।'
               : 'আপনার নোটিফিকেশন অনুমতি সংরক্ষিত হয়েছে!',
           tone: 'info',
@@ -272,7 +272,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
         setStoredNotificationChoice('denied');
         setFeedback({
           text:
-            language === 'hi'
+            language === 'en' ? 'Notifications have been turned off in the browser. You can change this at any time from your account settings.' : language === 'hi'
               ? 'ब्राउज़र में नोटिफिकेशन बंद किए गए हैं। आप अकाउंट सेटिंग्स से कभी भी इसे बदल सकते हैं।'
               : 'নোটিফিকেশন বন্ধ রাখা হয়েছে। আপনি চাইলে পরে অ্যাকাউন্ট সেটিংস থেকে চালু করতে পারবেন।',
           tone: 'info',
@@ -282,7 +282,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
         setStoredNotificationChoice('denied');
         setFeedback({
           text:
-            language === 'hi'
+            language === 'en' ? 'Web push notifications are not supported in this browser.' : language === 'hi'
               ? 'इस ब्राउज़र में वेब पुश नोटिफिकेशन समर्थित नहीं है।'
               : 'এই ব্রাউজারে ওয়েব পুশ নোটিফিকেশন সমর্থিত নয়।',
           tone: 'error',
@@ -336,7 +336,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
             )}
             {foregroundToast.url && (
               <p className="text-[11px] font-semibold text-red-400 mt-1">
-                {language === 'hi' ? 'अभी सुनें →' : 'এখনই শুনুন →'}
+                {language === 'en' ? 'Listen Now →' : language === 'hi' ? 'अभी सुनें →' : 'এখনই শুনুন →'}
               </p>
             )}
           </div>
@@ -359,7 +359,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
               disabled={busy}
               onClick={handleSnoozeLater}
               className="absolute top-4 right-4 p-1.5 rounded-full text-[#A69E95] hover:text-white hover:bg-white/[0.06] cursor-pointer disabled:opacity-50"
-              aria-label={language === 'hi' ? 'बाद में याद दिलाएं' : 'পরে মনে করিয়ে দিন'}
+              aria-label={language === 'en' ? 'Remind me later' : language === 'hi' ? 'बाद में याद दिलाएं' : 'পরে মনে করিয়ে দিন'}
             >
               <X className="h-4 w-4" />
             </button>
@@ -369,10 +369,10 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
             </div>
             <div className="space-y-1.5">
               <h2 className="text-xl font-editorial font-bold text-[#F5F2EB]">
-                {language === 'hi' ? 'नई कहानियों का अलर्ट पाएं' : 'নতুন গল্পের আপডেট পেতে চান?'}
+                {language === 'en' ? 'Get alerts for new stories?' : language === 'hi' ? 'नई कहानियों का अलर्ट पाएं' : 'নতুন গল্পের আপডেট পেতে চান?'}
               </h2>
               <p className="text-sm text-[#D1C5C5] leading-relaxed">
-                {language === 'hi'
+                {language === 'en' ? 'Click Allow to get notified immediately when a new story or episode is published.' : language === 'hi'
                   ? 'नई कहानी या एपिसोड प्रकाशित होते ही तुरंत सूचना पाने के लिए Allow पर क्लिक करें।'
                   : 'নতুন অডিও গল্প, সিরিজ বা ভিডিও প্রকাশ হওয়ার সাথে সাথেই নোটিফিকেশন পেতে অনুমতি দিন।'}
               </p>
@@ -399,7 +399,7 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-[#D1C5C5] text-sm font-semibold hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
               >
                 <BellOff className="h-4 w-4 text-[#A69E95]" />
-                <span>{language === 'hi' ? 'नहीं, बंद रखें' : 'না, বন্ধ রাখুন'}</span>
+                <span>{language === 'en' ? 'No, keep disabled' : language === 'hi' ? 'नहीं, बंद रखें' : 'না, বন্ধ রাখুন'}</span>
               </button>
               <button
                 type="button"
@@ -410,10 +410,10 @@ export const NotificationPermissionModal: React.FC<NotificationPermissionModalPr
                 <Bell className="h-4 w-4" />
                 <span>
                   {busy
-                    ? language === 'hi'
+                    ? language === 'en' ? 'Activating...' : language === 'hi'
                       ? 'सक्रिय हो रहा है...'
                       : 'চালু হচ্ছে...'
-                    : language === 'hi'
+                    : language === 'en' ? 'Yes, turn it on' : language === 'hi'
                       ? 'हाँ, चालू करें'
                       : 'হ্যাঁ, চালু করুন'}
                 </span>

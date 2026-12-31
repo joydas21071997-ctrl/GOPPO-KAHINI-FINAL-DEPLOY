@@ -68,10 +68,10 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
                 id="policy-dialog-title"
                 className="font-editorial text-lg sm:text-xl font-bold text-[#F5F2EB] tracking-wide"
               >
-                Goppo Kahini · {language === 'bn' ? 'আইনি ও সেবা নীতিসমূহ' : 'विधिक एवं सेवा नीतियां'}
+                Goppo Kahini · {language === 'en' ? 'Legal and Service Policies' : language === 'bn' ? 'আইনি ও সেবা নীতিসমূহ' : 'विधिक एवं सेवा नीतियां'}
               </h2>
               <p className="text-[11px] text-[#A69E95] font-mono-num">
-                {language === 'bn' ? 'সর্বশেষ হালনাগাদ:' : 'अंतिम अद्यतन:'} {activeDoc.lastUpdated}
+                {language === 'en' ? 'Latest Updates' : language === 'bn' ? 'সর্বশেষ হালনাগাদ:' : 'अंतिम अद्यतन:'} {activeDoc.lastUpdated}
               </p>
             </div>
           </div>
@@ -155,7 +155,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
         {/* Modal Footer */}
         <div className="px-5 sm:px-7 py-3.5 border-t border-white/[0.06] bg-[#0E0C12] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#8C847C]">
           <p>
-            {language === 'bn'
+            {language === 'en' ? '© 2026 Goppo Kahini · All rights reserved and legally protected.' : language === 'bn'
               ? '© ২০২৬ Goppo Kahini · সর্বস্বত্ব সংরক্ষিত ও আইনগতভাবে সুরক্ষিত।'
               : '© 2026 Goppo Kahini. सर्वाधिकार सुरक्षित।'}
           </p>
@@ -164,7 +164,7 @@ export const PolicyModal: React.FC<PolicyModalProps> = ({
             onClick={onClose}
             className="w-full sm:w-auto px-5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[#F5F2EB] font-medium transition-colors cursor-pointer"
           >
-            {language === 'bn' ? 'বন্ধ করুন' : 'बंद करें'}
+            {language === 'en' ? 'Close' : language === 'bn' ? 'বন্ধ করুন' : 'बंद करें'}
           </button>
         </div>
       </div>

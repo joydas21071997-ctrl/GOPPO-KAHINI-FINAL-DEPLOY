@@ -244,6 +244,233 @@ export const POLICIES: Record<Language, Record<PolicyTabKey, PolicyDocument>> = 
       ]
     }
   },
+  en: {
+    about: {
+      id: 'about',
+      label: 'About Us',
+      title: 'About Us — Goppo Kahini (JD Productions)',
+      lastUpdated: 'March 2026',
+      intro: 'Goppo Kahini (goppokahini.in) is a modern digital audio storytelling and entertainment platform owned and operated by JD Productions (Sole Proprietorship, Proprietor: Joy Das).',
+      sections: [
+        {
+          title: '1. Legal Entity & Ownership',
+          paragraphs: [
+            'Goppo Kahini (goppokahini.in) is fully an initiative of JD Productions. It is a registered sole proprietorship operated from Bardhaman, West Bengal, under Indian law.',
+            'All content production, technical development and financial management of our platform are carried out through this entity.'
+          ],
+          bullets: [
+            'Legal entity: JD Productions (Sole Proprietorship)',
+            'Proprietor: Joy Das',
+            'Registered address: Bardhaman, West Bengal, India',
+            'Official website: https://goppokahini.in',
+            'Support email: hello@goppokahini.in'
+          ]
+        },
+        {
+          title: '2. Our Mission & Content',
+          paragraphs: [
+            'Our core purpose is to combine the timeless joy of listening to and watching stories with modern cinematic sound design, skilled voice artists and mainstream visual storytelling.',
+            'We regularly produce and publish original supernatural horror, folklore thrillers, rural family dramas, original audio series, animation and independent short films for Bengali and Hindi listeners.'
+          ]
+        },
+        {
+          title: '3. Transparent Pricing & Access Model',
+          paragraphs: [
+            'Creating an account and enjoying free stories and trailers of every story on Goppo Kahini is completely free.',
+            'Without any mandatory monthly subscription, listeners can purchase a single digital story and audio-visual access pass for their chosen premium story or series at only ₹9 (INR) and enjoy fully ad-free streaming.'
+          ],
+          bullets: [
+            'Digital story and audio-visual pass price: ₹9 (INR) per pass / episode access.',
+            'No hidden charges or automatic monthly renewal.',
+            'Mobile, tablet and desktop friendly PWA web player.'
+          ]
+        }
+      ]
+    },
+    terms: {
+      id: 'terms',
+      label: 'Terms of Service',
+      title: 'Goppo Kahini Terms of Service and General Rules',
+      lastUpdated: 'March 2026',
+      intro: 'Welcome to the Goppo Kahini (goppokahini.in) platform. By using this platform, you fully agree to the following rules and terms.',
+      sections: [
+        {
+          title: '1. Ownership & Platform Scope',
+          paragraphs: [
+            'The Goppo Kahini (goppokahini.in) platform is fully owned and operated by JD Productions (Sole Proprietorship, Proprietor: Joy Das), Bardhaman, West Bengal, India.',
+            'To use the platform, the user must sign in with a valid email account and is solely responsible for the security of that account.'
+          ],
+          bullets: [
+            'Any unauthorized technical interference or unethical access to the platform is strictly prohibited.',
+            'If suspicious activity is detected across multiple devices at the same time, the account may be temporarily suspended.'
+          ]
+        },
+        {
+          title: '2. Digital Access Pass & License (₹9 Pricing)',
+          paragraphs: [
+            'The standard price of a digital access pass (Digital Story & Audio-Visual Access Pass) for each premium story or episode on the platform is ₹9 (INR).',
+            'The pass grants the customer a personal, non-commercial and non-transferable digital streaming license only. No ownership of the content is transferred to the customer.'
+          ],
+          bullets: [
+            'Unauthorized screen/audio recording, downloading, resale or re-broadcast on social media is legally punishable.',
+            'Playing content through speakers or sound systems for commercial purposes in public places is prohibited.'
+          ]
+        },
+        {
+          title: '3. RBI-Authorized Payment Gateways',
+          paragraphs: [
+            'All online payments on Goppo Kahini are processed securely through trusted third-party payment gateways and aggregators authorized by the Reserve Bank of India (RBI), such as Cashfree Payments / Razorpay.',
+            'We do not collect, process or store any customer debit/credit card number, CVV, net-banking password or UPI PIN on our own servers. All transactions are completed directly through banking security protocols and 256-bit SSL encryption.'
+          ]
+        },
+        {
+          title: '4. Intellectual Property of JD Productions',
+          paragraphs: [
+            'All original audio stories, screenplays, voices, sound design, music tracks, animation and visual content on the platform are the sole intellectual property of JD Productions (Proprietor: Joy Das). Appropriate legal action will be taken in case of piracy or copyright infringement.'
+          ]
+        }
+      ]
+    },
+    privacy: {
+      id: 'privacy',
+      label: 'Privacy Policy',
+      title: 'Privacy & Data Protection Policy',
+      lastUpdated: 'March 2026',
+      intro: 'Protecting your personal information on Goppo Kahini (goppokahini.in), operated by JD Productions, is one of our primary responsibilities.',
+      sections: [
+        {
+          title: '1. Information We Collect',
+          paragraphs: [
+            'We collect only the minimum information necessary to keep platform services running and to manage orders:'
+          ],
+          bullets: [
+            'Account information: your name, email address and preferred language (Bengali or Hindi).',
+            'Transaction information: reference ID, purchase date and status of digital pass or ticket orders.',
+            'Playback progress: listening position of stories or episodes so you can resume later.'
+          ]
+        },
+        {
+          title: '2. Payment Security & RBI Gateways',
+          paragraphs: [
+            'Goppo Kahini does not store any sensitive payment data such as card number, expiry date, CVV, net-banking login or UPI PIN on our servers or database.',
+            'All payments are completed directly through the encrypted banking network of RBI-authorized licensed third-party payment gateways (Cashfree Payments / Razorpay).'
+          ]
+        },
+        {
+          title: '3. Data Confidentiality',
+          paragraphs: [
+            'Collected information is used only to keep content unlocked in your account, to save listening progress and to improve platform performance.',
+            'We never sell, rent or transfer your personal information to any third-party advertiser or agency.'
+          ]
+        },
+        {
+          title: '4. Operating Entity & Data Rights',
+          paragraphs: [
+            'The platform is operated by JD Productions (Proprietor: Joy Das), Bardhaman, West Bengal, India. For any information or data deletion request, contact: hello@goppokahini.in.'
+          ]
+        }
+      ]
+    },
+    refund: {
+      id: 'refund',
+      label: 'Refund & Cancellation Policy',
+      title: 'Refund & Cancellation Policy',
+      lastUpdated: 'March 2026',
+      intro: 'Goppo Kahini (goppokahini.in) provides instant digital streaming content. Our refund and cancellation policy is as follows, in line with the nature of digital products:',
+      sections: [
+        {
+          title: '1. Final Purchase Notice',
+          paragraphs: [
+            'Each digital story and audio-visual access pass (Digital Story & Audio-Visual Access Pass, price ₹9) on Goppo Kahini becomes digitally activated and unlocked in the customer\'s account immediately upon successful payment.',
+            'Because content is delivered instantly through digital streaming, no cancellation, return or refund is accepted once a purchase is successful and access is unlocked. All successful purchases are treated as final.'
+          ]
+        },
+        {
+          title: '2. No Auto-Debit or Recurring Charge',
+          paragraphs: [
+            'There is no auto-debit or hidden monthly subscription charge on Goppo Kahini. The customer voluntarily purchases only the selected story or episode ticket at the single price of ₹9.'
+          ]
+        },
+        {
+          title: '3. Failed Transaction Resolution',
+          paragraphs: [
+            'If money is debited from your bank account or payment method due to a technical error, server timeout or bank network issue, but digital access is not activated, the money will be automatically reversed/refunded to your original bank/payment account within the next 5 to 7 business days, as per banking and gateway rules.'
+          ],
+          bullets: [
+            'If the money is not refunded within 5-7 business days, email hello@goppokahini.in with the transaction / order ID.',
+            'Our support team investigates each complaint and arranges a quick resolution within a maximum of 24 to 48 hours.'
+          ]
+        }
+      ]
+    },
+    copyright: {
+      id: 'copyright',
+      label: 'Content & Copyright Policy',
+      title: 'Copyright & Digital Copyright Protection Policy',
+      lastUpdated: 'March 2026',
+      intro: 'Every creation on the Goppo Kahini platform — story screenplay, voice artists\' voices, background music, sound design and artwork — is fully protected by the copyright of JD Productions (Proprietor: Joy Das).',
+      sections: [
+        {
+          title: '1. Ownership & Intellectual Property',
+          paragraphs: [
+            'All original Bengali and Hindi audio stories, animation and films displayed on the platform are the sole intellectual property of JD Productions and its contracted writers, artists and producers.',
+            'No person or organization may copy, dub, remix or promote platform material on YouTube or social media in any way.'
+          ]
+        },
+        {
+          title: '2. Anti-Piracy Policy',
+          paragraphs: [
+            'JD Productions follows a strict policy against piracy and intellectual property theft. Pirated copies are detected through digital watermarking and stream tracking.'
+          ],
+          bullets: [
+            'Legal action for copyright infringement will be taken against those who share pirated links on Telegram, Facebook or any other medium.',
+            'Accounts involved in pirated activity will be permanently terminated without any compensation.'
+          ]
+        },
+        {
+          title: '3. DMCA / Infringement Notice',
+          paragraphs: [
+            'If any copyright owner believes their work has been displayed without proper permission, they are requested to contact us by email at hello@goppokahini.in with appropriate evidence.'
+          ]
+        }
+      ]
+    },
+    contact: {
+      id: 'contact',
+      label: 'Help & Contact',
+      title: 'Help & Official Contact (Contact Us)',
+      lastUpdated: 'March 2026',
+      intro: 'Contact our support desk for any technical help, ticket or payment issue, or legal and business communication.',
+      sections: [
+        {
+          title: '1. Legal Entity & Contact Info',
+          paragraphs: [
+            'The overall details of the legal entity operating our platform and its contact information are as follows:'
+          ],
+          bullets: [
+            'Legal entity: JD Productions (Proprietor: Joy Das)',
+            'Official website: goppokahini.in (https://goppokahini.in)',
+            'Support email: hello@goppokahini.in',
+            'Registered address: Bardhaman, West Bengal, India',
+            'Support hours: Monday to Saturday, 10:00 AM – 6:00 PM IST'
+          ]
+        },
+        {
+          title: '2. Customer Support & Grievance',
+          paragraphs: [
+            'Email our support team for any inquiry. We respond within 24 hours on regular working days and ensure grievance resolution within a maximum of 2-3 working days.'
+          ]
+        },
+        {
+          title: '3. Failed Transaction Inquiries',
+          paragraphs: [
+            'If content is not activated for any reason after completing payment, send an email to hello@goppokahini.in with the transaction/reference ID. Our team will immediately verify it with the bank and gateway and resolve it.'
+          ]
+        }
+      ]
+    }
+  },
+
   hi: {
     about: {
       id: 'about',
@@ -466,5 +693,3 @@ export const POLICIES: Record<Language, Record<PolicyTabKey, PolicyDocument>> = 
     }
  }
 } as any;
-
-(POLICIES as any).en = (POLICIES as any).bn;

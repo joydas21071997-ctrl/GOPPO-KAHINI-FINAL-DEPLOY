@@ -187,7 +187,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (!contentType.includes('application/json')) {
       setPaymentErrorKind('payment_failed');
       setGatewayMessage(
-        language === 'hi'
+        language === 'en' ? 'The payment backend (/api/orders) is not connected to this domain. Please use the live Express / Cloud Run URL (Static Firebase Hosting alone does not run the API).' : language === 'hi'
           ? 'इस डोमेन पर पेमेंट बैकएंड (/api/orders) कनेक्ट नहीं है। कृपया लाइव Express / Cloud Run URL का उपयोग करें (स्टैटिक Firebase Hosting अकेले API नहीं चलाती)।'
           : 'এই ডোমেইনে পেমেন্ট ব্যাকএন্ড (/api/orders) সংযুক্ত নেই (HTML পেজ ফেরত এসেছে)। অনুগ্রহ করে লাইভ Express / Cloud Run URL ব্যবহার করুন।',
       );
@@ -212,7 +212,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (!data?.order) {
       setPaymentErrorKind('payment_failed');
       setGatewayMessage(
-        language === 'hi'
+        language === 'en' ? 'Invalid order data received from the server. Please try again.' : language === 'hi'
           ? 'सर्वर से अमान्य ऑर्डर डेटा मिला। कृपया पुनः प्रयास करें।'
           : 'সার্ভার থেকে সঠিক অর্ডার তথ্য পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
       );
@@ -250,7 +250,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (fallbackOrder) setActiveOrder(fallbackOrder);
       setPaymentErrorKind('payment_failed');
       setGatewayMessage(
-        language === 'hi'
+        language === 'en' ? 'Payment verification backend (/api/orders/.../verify) is not available on this domain.' : language === 'hi'
           ? 'इस डोमेन पर पेमेंट वेरिफिकेशन बैकएंड (/api/orders/.../verify) उपलब्ध नहीं है।'
           : 'এই ডোমেইনে পেমেন্ট যাচাই ব্যাকএন্ড (/api/orders/.../verify) পাওয়া যায়নি।',
       );
@@ -287,7 +287,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (verifyData?.reason === 'PAYMENT_NOT_COMPLETED' || verifyRes.status === 402) {
       setPaymentErrorKind('pending_payment');
       setGatewayMessage(
-        language === 'hi'
+        language === 'en' ? 'The payment has not been completed yet. If you have made the payment, click on "Verify Payment" below.' : language === 'hi'
           ? 'भुगतान अभी पूरा नहीं हुआ है। यदि आपने भुगतान कर दिया है, तो नीचे "भुगतान सत्यापित करें" पर क्लिक करें।'
           : 'পেমেন্ট এখনো সম্পূর্ণ হয়নি। আপনি পেমেন্ট করে থাকলে নিচে "পেমেন্ট যাচাই করুন" বাটনে ক্লিক করুন।',
       );
@@ -303,7 +303,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setGatewayMessage(
       typeof verifyData?.error === 'string' && verifyData.error
         ? verifyData.error
-        : language === 'hi'
+        : language === 'en' ? 'Payment could not be completed. No episode has been unlocked.' : language === 'hi'
           ? 'भुगतान पूरा नहीं हो सका। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
           : 'পেমেন্ট সম্পন্ন হয়নি। কোনো পেইড পর্ব আনলক করা হয়নি।',
     );
@@ -428,7 +428,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           setPaymentErrorKind('payment_failed');
           setGatewayMessage(
             cfResult.error.message ||
-              (language === 'hi'
+              (language === 'en' ? 'Payment was canceled or failed. No episodes have been unlocked.' : language === 'hi'
                 ? 'भुगतान रद्द या विफल हो गया। कोई भी एपिसोड अनलॉक नहीं हुआ है।'
                 : 'পেমেন্ট বাতিল বা ব্যর্থ হয়েছে। কোনো পেইড পর্ব আনলক করা হয়নি।'),
           );
@@ -443,7 +443,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (createdRes.gatewayProvider === 'cashfree' && !createdRes.paymentSessionId) {
         setPaymentErrorKind('payment_failed');
         setGatewayMessage(
-          language === 'hi'
+          language === 'en' ? 'The Cashfree payment session could not be created. Please try again.' : language === 'hi'
             ? 'Cashfree पेमेंट सेशन नहीं बन पाया। कृपया दोबारा प्रयास करें।'
             : 'Cashfree পেমেন্ট সেশন তৈরি হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
         );
@@ -459,7 +459,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setGatewayMessage(
         err instanceof Error && err.message
           ? err.message
-          : language === 'hi'
+          : language === 'en' ? 'There was a problem initiating the payment. Please try again.' : language === 'hi'
             ? 'पेमेंट शुरू करने में समस्या आई। कृपया पुनः प्रयास करें।'
             : 'পেমেন্ট শুরু করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
       );
@@ -574,7 +574,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="flex items-center justify-between gap-4 text-xs">
                   <span className="text-[#A69E95]">{t.checkout.languageLabel}</span>
                   <span className="text-[#F5F2EB]">
-                    {story.language === 'bn' ? 'বাংলা' : 'हिंदी'}
+                    {story.language === 'bn' ? 'বাংলা' : story.language === 'en' ? 'Hindi' : language === 'hi' ? 'हिंदी' : 'English'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-4 text-xs">
@@ -689,12 +689,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="py-8 flex flex-col items-center justify-center text-center space-y-3">
                   <Loader2 className="h-9 w-9 text-[#EF4444] animate-spin" />
                   <p className="text-base font-semibold text-[#F5F2EB]">
-                    {language === 'hi'
+                    {language === 'en' ? 'Redirecting to the Cashfree payment page...' : language === 'hi'
                       ? 'Cashfree पेमेंट पेज पर जा रहे हैं...'
                       : 'Cashfree পেমেন্ট পেজে নিয়ে যাওয়া হচ্ছে...'}
                   </p>
                   <p className="text-xs text-[#A69E95] max-w-sm">
-                    {language === 'hi'
+                    {language === 'en' ? 'After the payment is completed, you will be redirected to this story page.' : language === 'hi'
                       ? 'भुगतान पूरा होने के बाद आप इसी गल्प पेज पर वापस आएंगे।'
                       : 'পেমেন্ট সম্পন্ন হওয়ার পর আপনি এই গল্পের পেজেই ফিরে আসবেন।'}
                   </p>
@@ -719,11 +719,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       />
                       <span>
                         {paymentErrorKind === 'pending_payment'
-                          ? language === 'hi'
+                          ? language === 'en' ? 'Payment is pending (awaiting verification)' : language === 'hi'
                             ? 'भुगतान लंबित है (सत्यापन प्रतीक्षित)'
                             : 'পেমেন্ট পেন্ডিং আছে (যাচাই বাকি)'
                           : paymentErrorKind === 'payment_failed'
-                            ? language === 'hi'
+                            ? language === 'en' ? 'Payment not completed' : language === 'hi'
                               ? 'भुगतान पूरा नहीं हुआ'
                               : 'পেমেন্ট সম্পন্ন হয়নি'
                             : t.checkout.gatewayNotAuthorizedTitle}
@@ -750,7 +750,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-sm font-semibold transition-all cursor-pointer"
                       >
                         <ShieldCheck className="h-4 w-4" />
-                        <span>{language === 'hi' ? 'भुगतान सत्यापित करें' : 'পেমেন্ট যাচাই করুন'}</span>
+                        <span>{language === 'en' ? 'Verify Payment' : language === 'hi' ? 'भुगतान सत्यापित करें' : 'পেমেন্ট যাচাই করুন'}</span>
                       </button>
                     )}
 

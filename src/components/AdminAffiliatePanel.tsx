@@ -278,7 +278,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
       }
       setFeedback({
         kind: 'success',
-        text: language === 'hi' ? 'कमीशन क्लीयर हो गया।' : 'কমিশন ক্লিয়ার হয়েছে।',
+        text: language === 'en' ? 'Commission cleared.' : language === 'hi' ? 'कमीशन क्लीयर हो गया।' : 'কমিশন ক্লিয়ার হয়েছে।',
       });
       await refreshAdmin();
     } finally {
@@ -315,9 +315,11 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
         setFeedback({
           kind: 'error',
           text:
-            language === 'hi'
-              ? 'क्लीयरेंस दिन सकारात्मक पूर्णांक होने चाहिए।'
-              : 'ক্লিয়ারেন্স দিন ধনাত্মক পূর্ণসংখ্যা হতে হবে।',
+            language === 'en'
+              ? 'Clearance days must be a positive integer.'
+              : language === 'hi'
+                ? 'क्लीयरेंस दिन सकारात्मक पूर्णांक होने चाहिए।'
+                : 'ক্লিয়ারেন্স দিন ধনাত্মক পূর্ণসংখ্যা হতে হবে।',
         });
         return;
       }
@@ -390,7 +392,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
             role="status"
             className="px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-[#C8BEE0]"
           >
-            {language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
+            {language === 'en' ? 'Loading affiliate data...' : language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
           </div>
         )}
       </div>
@@ -758,7 +760,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                   <th className="py-3 px-4 font-medium">{s.commissions.cols.commissionStatus}</th>
                   <th className="py-3 px-4 font-medium">{s.commissions.cols.refundStatus}</th>
                   <th className="py-3 px-4 font-medium text-right">
-                    {language === 'hi' ? 'कार्रवाई' : 'অ্যাকশন'}
+                    {language === 'en' ? 'Action' : language === 'hi' ? 'कार्रवाई' : 'অ্যাকশন'}
                   </th>
                 </tr>
               </thead>
@@ -794,7 +796,7 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
                           onClick={() => void handleClearCommission(c.id)}
                           className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-xs font-semibold text-emerald-200 cursor-pointer whitespace-nowrap disabled:opacity-50"
                         >
-                          {language === 'hi' ? 'कमीशन क्लियर करें' : 'কমিশন ক্লিয়ার করুন'}
+                          {language === 'en' ? 'Clear Commission' : language === 'hi' ? 'कमीशन क्लियर करें' : 'কমিশন ক্লিয়ার করুন'}
                         </button>
                       )}
                     </td>
@@ -860,9 +862,11 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
 
           <div className="space-y-1.5">
             <label htmlFor="admin-clearance-days" className="block text-xs font-medium text-[#D6CDEA]">
-              {language === 'hi'
-                ? 'कमीशन क्लीयरेंस दिन (खाली = केवल मैनुअल क्लीयरेंस)'
-                : 'কমিশন ক্লিয়ারেন্স দিন (খালি = শুধু ম্যানুয়াল ক্লিয়ারেন্স)'}
+              {language === 'en'
+                ? 'Commission clearance days (empty = manual clearance only)'
+                : language === 'hi'
+                  ? 'कमीशन क्लीयरेंस दिन (खाली = केवल मैनुअल क्लीयरेंस)'
+                  : 'কমিশন ক্লিয়ারেন্স দিন (খালি = শুধু ম্যানুয়াল ক্লিয়ারেন্স)'}
             </label>
             <input
               id="admin-clearance-days"
@@ -871,13 +875,15 @@ export const AdminAffiliatePanel: React.FC<AdminAffiliatePanelProps> = ({
               step="1"
               value={clearanceDaysInput}
               onChange={(e) => setClearanceDaysInput(e.target.value)}
-              placeholder={language === 'hi' ? 'जैसे 7' : 'যেমন 7'}
+              placeholder={language === 'en' ? 'e.g. 7' : language === 'hi' ? 'जैसे 7' : 'যেমন 7'}
               className="w-full max-w-[220px] h-11 px-3.5 rounded-xl bg-[#0B0712] border border-white/[0.12] text-sm font-mono-num text-white placeholder:text-white/35 focus:outline-none focus:border-[#8B2EFF]"
             />
             <p className="text-[11px] text-[#9689B3]">
-              {language === 'hi'
-                ? 'बिज़नेस द्वारा स्वीकृत अवधि तय होने तक खाली रखें। डिफ़ॉल्ट नीति: कोई स्वतः क्लीयरेंस नहीं।'
-                : 'ব্যবসায়িকভাবে অনুমোদিত সময়সীমা ঠিক না হওয়া পর্যন্ত খালি রাখুন। ডিফল্ট নীতি: কোনো স্বয়ংক্রিয় ক্লিয়ারেন্স নেই।'}
+              {language === 'en'
+                ? 'Leave empty until the business-approved period is set. Default policy: no automatic clearance.'
+                : language === 'hi'
+                  ? 'बिज़नेस द्वारा स्वीकृत अवधि तय होने तक खाली रखें। डिफ़ॉल्ट नीति: कोई स्वतः क्लीयरेंस नहीं।'
+                  : 'ব্যবসায়িকভাবে অনুমোদিত সময়সীমা ঠিক না হওয়া পর্যন্ত খালি রাখুন। ডিফল্ট নীতি: কোনো স্বয়ংক্রিয় ক্লিয়ারেন্স নেই।'}
             </p>
           </div>
 

@@ -43,14 +43,14 @@ export const Footer: React.FC<FooterProps> = ({
             <div className="pt-2 flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.06] text-[11px] text-[#A69E95] font-mono-num">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#EF4444]" />
-                <span>{language === 'bn' ? 'ডিজিটাল কপিরাইট সুরক্ষিত' : 'डिजिटल कॉपीराइट सुरक्षित'}</span>
+                <span>{language === 'en' ? 'Digital Copyright Protected' : language === 'bn' ? 'ডিজিটাল কপিরাইট সুরক্ষিত' : 'डिजिटल कॉपीराइट सुरक्षित'}</span>
               </span>
               <a
                 href="/affiliate/register"
                 onClick={(e) => handleRouteLink(e, { view: 'affiliate', tab: 'register' })}
                 className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9C4AFF] hover:to-[#6B26DF] text-white text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
               >
-                {language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
+                {language === 'en' ? 'Join Affiliate Program' : language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
               </a>
             </div>
           </div>
@@ -58,7 +58,7 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Core Categories & Navigation (2 cols) */}
           <div className="lg:col-span-2 space-y-3">
             <h3 className="text-xs font-semibold text-[#EF4444] tracking-wider uppercase">
-              {language === 'bn' ? 'বিভাগ ও নেভিগেশন' : 'श्रेणियाँ एवं नेविगेशन'}
+              {language === 'en' ? 'Categories & Navigation' : language === 'bn' ? 'বিভাগ ও নেভিগেশন' : 'श्रेणियाँ एवं नेविगेशन'}
             </h3>
             <ul className="space-y-2.5 text-xs sm:text-sm text-[#9E968F]">
               <li>
@@ -130,7 +130,7 @@ export const Footer: React.FC<FooterProps> = ({
                   onClick={(e) => handleRouteLink(e, { view: 'affiliate', tab: 'landing' })}
                   className="text-[#C490FF] hover:text-[#F2C94C] transition-colors cursor-pointer inline-block font-medium"
                 >
-                  {language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
+                  {language === 'en' ? 'Affiliate Program (15%)' : language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
                 </a>
               </li>
             </ul>
@@ -140,7 +140,7 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="lg:col-span-3 space-y-3">
             <h3 className="text-xs font-semibold text-[#EF4444] tracking-wider uppercase flex items-center gap-1.5">
               <Scale className="h-3.5 w-3.5" />
-              <span>{language === 'bn' ? 'আইনি ও নীতিমালা' : 'विधिक एवं नीतियां'}</span>
+              <span>{language === 'en' ? 'Legal & Policies' : language === 'bn' ? 'আইনি ও নীতিমালা' : 'विधिक एवं नीतियां'}</span>
             </h3>
             <ul className="space-y-2.5 text-xs sm:text-sm text-[#9E968F]">
               <li>
@@ -150,7 +150,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <Info className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'আমাদের সম্পর্কে (About Us)' : 'हमारे बारे में (About Us)'}</span>
+                  <span>{language === 'en' ? 'About Us (About Us)' : language === 'bn' ? 'আমাদের সম্পর্কে (About Us)' : 'हमारे बारे में (About Us)'}</span>
                 </a>
               </li>
               <li>
@@ -160,7 +160,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <FileText className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'ব্যবহারের শর্তাবলী (Terms of Service)' : 'उपयोग की शर्तें (Terms of Service)'}</span>
+                  <span>{language === 'en' ? 'Terms of Service (Terms of Service)' : language === 'bn' ? 'ব্যবহারের শর্তাবলী (Terms of Service)' : 'उपयोग की शर्तें (Terms of Service)'}</span>
                 </a>
               </li>
               <li>
@@ -170,7 +170,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'গোপনীয়তা নীতি (Privacy Policy)' : 'गोपनीयता नीति (Privacy Policy)'}</span>
+                  <span>{language === 'en' ? 'Privacy Policy (Privacy Policy)' : language === 'bn' ? 'গোপনীয়তা নীতি (Privacy Policy)' : 'गोपनीयता नीति (Privacy Policy)'}</span>
                 </a>
               </li>
               <li>
@@ -180,7 +180,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'রিফান্ড ও বাতিলকরণ নীতি (Refund Policy)' : 'रिफंड एवं रद्दीकरण (Refund Policy)'}</span>
+                  <span>{language === 'en' ? 'Refund and Cancellation Policy (Refund Policy)' : language === 'bn' ? 'রিফান্ড ও বাতিলকরণ নীতি (Refund Policy)' : 'रिफंड एवं रद्दीकरण (Refund Policy)'}</span>
                 </a>
               </li>
               <li>
@@ -190,7 +190,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <HelpCircle className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'মেধাস্বত্ব ও কপিরাইট নীতি' : 'कॉपीराइट नीति'}</span>
+                  <span>{language === 'en' ? 'Copyright Policy' : language === 'bn' ? 'মেধাস্বত্ব ও কপিরাইট নীতি' : 'कॉपीराइट नीति'}</span>
                 </a>
               </li>
               <li>
@@ -200,7 +200,7 @@ export const Footer: React.FC<FooterProps> = ({
                   className="hover:text-red-400 transition-colors text-left flex items-center gap-2 cursor-pointer"
                 >
                   <Mail className="h-3.5 w-3.5 text-[#A69E95] shrink-0" />
-                  <span>{language === 'bn' ? 'সহায়তা ও যোগাযোগ (Contact Us)' : 'सहायता और संपर्क (Contact Us)'}</span>
+                  <span>{language === 'en' ? 'Help and Contact (Contact Us)' : language === 'bn' ? 'সহায়তা ও যোগাযোগ (Contact Us)' : 'सहायता और संपर्क (Contact Us)'}</span>
                 </a>
               </li>
             </ul>
@@ -216,7 +216,7 @@ export const Footer: React.FC<FooterProps> = ({
             </p>
             <div className="p-3 rounded-xl bg-gradient-to-b from-white/[0.03] to-transparent border border-white/[0.05] text-[11px] text-[#A69E95] space-y-1">
               <p className="font-semibold text-[#F5F2EB]">
-                {language === 'bn' ? 'গ্রাহক সহায়তা ডেস্ক (Customer Support)' : 'ग्राहक सहायता डेस्क (Customer Support)'}
+                {language === 'en' ? 'Customer Support Desk (Customer Support)' : language === 'bn' ? 'গ্রাহক সহায়তা ডেস্ক (Customer Support)' : 'ग्राहक सहायता डेस्क (Customer Support)'}
               </p>
               <a
                 href="/contact"
@@ -225,7 +225,7 @@ export const Footer: React.FC<FooterProps> = ({
               >
                 hello@goppokahini.in
               </a>
-              <p>{language === 'bn' ? 'সোম - শনি: সকাল ১০:০০ - সন্ধ্যা ৬:০০ IST' : 'सोम - शनि: सुबह 10:00 - शाम 6:00 IST'}</p>
+              <p>{language === 'en' ? 'Mon - Sat: 10:00 AM - 6:00 PM IST' : language === 'bn' ? 'সোম - শনি: সকাল ১০:০০ - সন্ধ্যা ৬:০০ IST' : 'सोम - शनि: सुबह 10:00 - शाम 6:00 IST'}</p>
             </div>
           </div>
         </div>
@@ -241,7 +241,7 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Bottom Bar: Language Selector & Discreet Admin Key */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#8C847C] pt-2 border-t border-white/[0.04]">
             <p className="text-[11px] text-[#7A736C]">
-              {language === 'bn'
+              {language === 'en' ? 'Digital Content Streaming and Single Access Pass Platform · RBI-Approved Secure Payment Gateway' : language === 'bn'
                 ? 'ডিজিটাল কনটেন্ট স্ট্রিমিং ও একক অ্যাক্সেস পাস প্ল্যাটফর্ম · আরবিআই অনুমোদিত পেমেন্ট গেটওয়ে সুরক্ষিত'
                 : 'डिजिटल कंटेंट स्ट्रीमिंग एवं एकल एक्सेस पास प्लेटफ़ॉर्म · आरबीआई अधिकृत पेमेंट गेटवे सुरक्षित'}
             </p>
@@ -269,13 +269,24 @@ export const Footer: React.FC<FooterProps> = ({
               >
                 हिंदी
               </button>
+              <button
+                type="button"
+                onClick={() => onChangeLanguage('en')}
+                className={`px-2.5 py-1 rounded-md text-xs transition-colors cursor-pointer ${
+                  language === 'en'
+                    ? 'bg-red-500/20 text-red-300 font-semibold border border-red-500/30'
+                    : 'hover:text-[#F5F2EB]'
+                }`}
+              >
+                English
+              </button>
 
               {/* Small discreet key icon for instant Admin Panel entrance requested by user */}
               <span className="text-white/10" aria-hidden="true">·</span>
               <a
                 href="/admin"
                 onClick={(e) => handleRouteLink(e, { view: 'admin' })}
-                title={language === 'bn' ? 'এডমিন স্টুডিও (Admin Studio)' : 'एडमिन स्टूडियो'}
+                title={language === 'en' ? 'Admin Studio (Admin Studio)' : language === 'bn' ? 'এডমিন স্টুডিও (Admin Studio)' : 'एडमिन स्टूडियो'}
                 className="inline-flex items-center justify-center h-6 w-6 rounded text-[#6D6660] hover:text-[#EF4444] hover:bg-white/[0.06] transition-colors cursor-pointer"
                 aria-label="Admin Studio Key"
               >
