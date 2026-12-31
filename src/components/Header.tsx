@@ -172,7 +172,7 @@ export const Header: React.FC<HeaderProps> = ({
                 : 'text-[#C490FF] hover:text-white hover:bg-white/[0.04]'
             }`}
           >
-            {language === 'hi' ? 'एफिलिएट' : 'অ্যাফিলিয়েট'}
+            {language === 'en' ? 'Affiliate' : language === 'hi' ? 'एफिलिएट' : 'অ্যাফিলিয়েট'}
           </a>
 
           {(user?.role === 'admin' || user?.role === 'editor') && (
@@ -257,6 +257,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <option value="bn" className="bg-[#1F0B0B] text-[#F5F2EB]">বাংলা (BN)</option>
               <option value="hi" className="bg-[#1F0B0B] text-[#F5F2EB]">हिंदी (HI)</option>
+              <option value="en" className="bg-[#1F0B0B] text-[#F5F2EB]">English (EN)</option>
             </select>
           </div>
 
@@ -384,7 +385,7 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               <Sparkles className="h-4 w-4 text-[#F2C94C]" />
-              <span>{language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}</span>
+              <span>{language === 'en' ? 'Affiliate Program (15%)' : language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}</span>
             </a>
 
             <a

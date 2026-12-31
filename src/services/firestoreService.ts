@@ -210,7 +210,7 @@ export async function hydrateClientUserFromFirestore(
         if (typeof data.name === 'string' && data.name.trim()) {
           storedName = data.name.trim();
         }
-        if (!preferredLangOverride && (data.preferredLanguage === 'hi' || data.preferredLanguage === 'bn')) {
+        if (!preferredLangOverride && (data.preferredLanguage === 'hi' || data.preferredLanguage === 'bn' || data.preferredLanguage === 'en')) {
           preferredLanguage = data.preferredLanguage;
         }
       }

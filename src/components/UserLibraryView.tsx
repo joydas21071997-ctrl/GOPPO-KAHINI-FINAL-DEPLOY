@@ -230,7 +230,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
         setNotifChoice('denied');
         setNotifPermState(getBrowserNotificationState());
         setNotifStatusMsg(
-          language === 'hi'
+          language === 'en' ? 'Notifications for new stories have been turned off.' : language === 'hi'
             ? 'नई कहानियों के नोटिफिकेशन बंद कर दिए गए हैं।'
             : 'নতুন গল্পের নোটিফিকেশন বন্ধ করা হয়েছে।',
         );
@@ -263,7 +263,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
             }).catch(() => {});
           }
           setNotifStatusMsg(
-            language === 'hi'
+            language === 'en' ? 'Notifications are now enabled! Now you will be notified as soon as a new story arrives.' : language === 'hi'
               ? 'नोटिफिकेशन चालू हो गए! अब नई कहानी आते ही सूचना मिलेगी।'
               : 'নোটিফিকেশন চালু হয়েছে! এখন নতুন গল্প প্রকাশিত হলেই আপডেট পাবেন।',
           );
@@ -271,7 +271,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
           setStoredNotificationChoice('accepted');
           setNotifChoice('accepted');
           setNotifStatusMsg(
-            language === 'hi'
+            language === 'en' ? 'Browser permission is enabled.' : language === 'hi'
               ? 'ब्राउज़र अनुमति चालू है।'
               : 'ব্রাউজার নোটিফিকেশন অনুমতি চালু রয়েছে।',
           );
@@ -279,13 +279,13 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
           setStoredNotificationChoice('denied');
           setNotifChoice('denied');
           setNotifStatusMsg(
-            language === 'hi'
+            language === 'en' ? 'Your browser has blocked notifications — Select Allow from the lock icon in the address bar.' : language === 'hi'
               ? 'आपके ब्राउज़र ने नोटिफिकेशन ब्लॉक किए हैं — एड्रेस बार के लॉक आइकन से Allow चुनें।'
               : 'ব্রাউজারে নোটিফিকেশন ব্লক করা রয়েছে — অ্যাড্রেস বারের লক আইকন থেকে Allow চালু করুন।',
           );
         } else {
           setNotifStatusMsg(
-            language === 'hi'
+            language === 'en' ? 'Web push is not available in this browser.' : language === 'hi'
               ? 'इस ब्राउज़र में वेब पुश उपलब्ध नहीं है।'
               : 'এই ব্রাউজারে ওয়েব পুশ নোটিফিকেশন চালু করা যায়নি।',
           );
@@ -357,7 +357,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
 
   const handleGoogleFirebaseLogin = async () => {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
-      setAuthError('Firebase বর্তমানে বন্ধ রয়েছে। অনুগ্রহ করে ইমেইল দিয়ে লগইন করুন।');
+      setAuthError(language === 'en' ? 'Firebase is currently unavailable. Please log in with email.' : language === 'hi' ? 'Firebase फिलहाल उपलब्ध नहीं है। कृपया ईमेल से लॉगिन करें।' : 'Firebase বর্তমানে বন্ধ রয়েছে। অনুগ্রহ করে ইমেইল দিয়ে লগইন করুন।');
       return;
     }
     setAuthError(null);
@@ -436,13 +436,13 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
       if (updatedUser.emailVerified) {
         await completeFirebaseUserSession(updatedUser, true);
         setAuthNotice(
-          language === 'bn'
+          language === 'en' ? 'Your email has been successfully verified!' : language === 'bn'
             ? 'আপনার ইমেইল সফলভাবে যাচাইকৃত হয়েছে!'
             : 'आपका ईमेल सफलतापूर्वक सत्यापित हो गया है!',
         );
       } else {
         setAuthNotice(
-          language === 'bn'
+          language === 'en' ? 'The email has not been verified yet. Please click on the verification link in your inbox.' : language === 'bn'
             ? 'ইমেইল এখনো যাচাই সম্পন্ন হয়নি। অনুগ্রহ করে ইনবক্সের ভেরিফিকেশন লিংকে ক্লিক করুন।'
             : 'ईमेल अभी सत्यापित नहीं हुआ है। कृपया अपने इनबॉक्स में दिए लिंक पर क्लिक करें।',
         );
@@ -463,7 +463,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
 
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setAuthError(
-        language === 'bn'
+        language === 'en' ? 'Please enter  email address' : language === 'bn'
           ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
           : 'कृपया एक वैध ईमेल पता दर्ज करें।',
       );
@@ -472,7 +472,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
 
     if (isRegisterMode && !agreeTerms) {
       setAuthError(
-        language === 'bn'
+        language === 'en' ? 'Agree to the Terms & Conditions to complete the registration.' : language === 'bn'
           ? 'রেজিস্ট্রেশন সম্পন্ন করতে ব্যবহারের শর্তাবলীতে (Terms & Conditions) সম্মতি দিন।'
           : 'रजिस्ट्रेशन पूरा करने के लिए कृपया उपयोग की शर्तों (Terms & Conditions) से सहमत हों।',
       );
@@ -484,7 +484,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
       if (isFirebaseConfigured && auth) {
         if (!passwordInput || (isRegisterMode && passwordInput.length < 6)) {
           setAuthError(
-            language === 'bn'
+            language === 'en' ? 'Enter a password of at least 6 characters.' : language === 'bn'
               ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।'
               : 'कृपया कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।',
           );
@@ -538,7 +538,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         setAuthError(
-          language === 'bn'
+          language === 'en' ? 'Unable to connect to the authentication server.' : language === 'bn'
             ? 'অথেন্টিকেশন সার্ভারের সাথে সংযোগ করা যাচ্ছে না।'
             : 'प्रमाणीकरण सर्वर से संपर्क नहीं हो पा रहा है।',
         );
@@ -1010,6 +1010,17 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         >
                           हिंदी
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeLanguage('en')}
+                          className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                            language === 'en'
+                              ? 'bg-[#EF4444] text-white'
+                              : 'bg-white/[0.04] text-[#A69E95] hover:text-[#F5F2EB]'
+                          }`}
+                        >
+                          English
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center justify-between py-2 border-b border-white/[0.04]">
@@ -1023,14 +1034,14 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
                       <div>
                         <span className="text-[#A69E95] block">
-                          {language === 'hi' ? 'नई कहानी नोटिफिकेशन' : 'নতুন গল্পের নোটিফিকেশন'}
+                          {language === 'en' ? 'New Story Notification' : language === 'hi' ? 'नई कहानी नोटिफिकेशन' : 'নতুন গল্পের নোটিফিকেশন'}
                         </span>
                         <span className="text-[11px] text-[#7D7670]">
                           {isNotificationsActive
-                            ? language === 'hi'
+                            ? language === 'en' ? 'Active (You will be notified of new stories)' : language === 'hi'
                               ? 'सक्रिय (नई कहानियों की सूचना मिलेगी)'
                               : 'সক্রিয় (নতুন গল্প প্রকাশের আপডেট পাবেন)'
-                            : language === 'hi'
+                            : language === 'en' ? 'Closed' : language === 'hi'
                               ? 'बंद है'
                               : 'বন্ধ রয়েছে'}
                         </span>
@@ -1048,12 +1059,12 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         {isNotificationsActive ? (
                           <>
                             <BellOff className="h-3.5 w-3.5" />
-                            <span>{language === 'hi' ? 'बंद करें' : 'বন্ধ করুন'}</span>
+                            <span>{language === 'en' ? 'Turn Off' : language === 'hi' ? 'बंद करें' : 'বন্ধ করুন'}</span>
                           </>
                         ) : (
                           <>
                             <Bell className="h-3.5 w-3.5" />
-                            <span>{language === 'hi' ? 'चालू करें' : 'চালু করুন'}</span>
+                            <span>{language === 'en' ? 'Turn On' : language === 'hi' ? 'चालू करें' : 'চালু করুন'}</span>
                           </>
                         )}
                       </button>
@@ -1069,10 +1080,10 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-white/[0.06]">
                       <div>
                         <span className="text-sm font-medium text-white block">
-                          {language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
+                          {language === 'en' ? 'Affiliate Program (15%)' : language === 'hi' ? 'एफिलिएट प्रोग्राम (15%)' : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%)'}
                         </span>
                         <span className="text-[11px] text-[#BFB5D6]">
-                          {language === 'hi'
+                          {language === 'en' ? 'Share stories after applying and getting approved.' : language === 'hi'
                             ? 'आवेदन करके स्वीकृति के बाद कहानियाँ शेयर करें।'
                             : 'আবেদন ও অ্যাডমিন অনুমোদনের পর গল্প শেয়ার করে আয় করুন।'}
                         </span>
@@ -1082,7 +1093,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         onClick={onOpenAffiliate}
                         className="min-h-[38px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#8B2EFF] to-[#5B16C9] hover:from-[#9C4AFF] hover:to-[#6B26DF] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        {language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
+                        {language === 'en' ? 'Join Affiliate Program' : language === 'hi' ? 'एफिलिएट प्रोग्राम से जुड़ें' : 'অ্যাফিলিয়েট প্রোগ্রামে যোগ দিন'}
                       </button>
                     </div>
                   )}
@@ -1161,7 +1172,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                         type="text"
                         value={nameInput}
                         onChange={(e) => setNameInput(e.target.value)}
-                        placeholder={language === 'bn' ? 'আপনার পুরো নাম' : 'आपका पूरा नाम'}
+                        placeholder={language === 'en' ? 'You full name' : language === 'bn' ? 'আপনার পুরো নাম' : 'आपका पूरा नाम'}
                         className="w-full h-11 px-3.5 rounded-xl bg-[#0B090E] border border-white/[0.08] text-sm text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
                       />
                     </div>
@@ -1238,7 +1249,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                           className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#0B090E] text-[#EF4444] accent-[#EF4444] cursor-pointer shrink-0"
                         />
                         <span className="text-xs text-[#F5F2EB]/90 leading-relaxed">
-                          {language === 'bn'
+                          {language === 'en' ? 'I agree to the Terms & Conditions and Privacy Policy of Goppo Kahini.' : language === 'bn'
                             ? 'আমি Goppo Kahini-এর ব্যবহারের শর্তাবলী (Terms & Conditions) এবং প্রাইভেসি পলিসিতে সম্মত আছি।'
                             : 'मैं Goppo Kahini की उपयोग की शर्तों (Terms & Conditions) और गोपनीयता नीति से सहमत हूँ।'}
                         </span>
@@ -1288,7 +1299,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                           />
                         </svg>
                         <span>
-                          {language === 'bn'
+                          {language === 'en' ? 'Sign in with Google' : language === 'bn'
                             ? 'Google দিয়ে সাইন ইন করুন'
                             : 'Google से साइन इन करें'}
                         </span>
@@ -1296,7 +1307,7 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
 
                       <div className="flex items-center gap-3 text-[11px] text-[#7D7670]">
                         <div className="h-px flex-1 bg-white/[0.08]" />
-                        <span>{language === 'bn' ? 'অথবা ইমেইল' : 'या ईमेल'}</span>
+                        <span>{language === 'en' ? 'Or email' : language === 'bn' ? 'অথবা ইমেইল' : 'या ईमेल'}</span>
                         <div className="h-px flex-1 bg-white/[0.08]" />
                       </div>
                     </>

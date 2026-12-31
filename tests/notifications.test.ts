@@ -23,7 +23,7 @@ let baseUrl = '';
 let tokenSeq = 0;
 
 // Captured multicast payloads from the mock messaging adapter.
-const captured: Array<{ tokens: string[]; data: any; notification: any }> = [];
+const captured: Array<{ tokens: string[]; data: any; notification: any; webpush: any }> = [];
 let mockFailAll = false;
 let mockInvalidToken = false;
 
@@ -51,6 +51,7 @@ const mockMessaging: MessagingAdapter = {
       tokens: [...tokens],
       data: (message as any).data,
       notification: (message as any).notification,
+      webpush: (message as any).webpush,
     });
     return {
       successCount: tokens.length,
@@ -340,6 +341,68 @@ describe('subscriber targeting', () => {
     const data: any = await res.json();
     const allTokens = (captured[0]?.tokens || []).concat(data.targetCount === 0 ? [] : []);
     expect(allTokens).not.toContain(token);
+  });
+
+  test('registering the same token twice stores it only once', async () => {
+    const token = `duplicate_token_${Date.now()}_abcdefghij`;
+    for (let i = 0; i < 2; i += 1) {
+      const regRes = await fetch(`${baseUrl}/api/notifications/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${USER_TOKEN}` },
+        body: JSON.stringify({ token, platform: 'web', language: 'bn' }),
+      });
+      expect(regRes.status).toBe(200);
+    }
+
+    captured.length = 0;
+    const res = await sendNotif({
+      title: 'Dedup Token',
+      body: 'One copy only',
+      targetUid: USER_UID,
+      notificationKey: `dedup-token:${token}`,
+    });
+    expect(res.status).toBe(200);
+    const payload = captured.find((item) => item.tokens.includes(token));
+    expect(payload).toBeDefined();
+    expect(payload!.tokens.filter((item) => item === token).length).toBe(1);
+  });
+
+  test('push payload contains expected notification and webpush structure', async () => {
+    await ensureUserToken();
+    captured.length = 0;
+    const res = await sendNotif({
+      title: 'Structure',
+      body: 'Payload body',
+      link: '/story/story_x',
+      imageUrl: 'https://example.com/img.png',
+      storyId: 'story_x',
+      notificationKey: 'structure:key1',
+    });
+    expect(res.status).toBe(200);
+    const data: any = await res.json();
+    expect(data.sentCount).toBeGreaterThanOrEqual(1);
+    const payload = captured[0];
+    expect(payload).toBeDefined();
+    expect(payload.notification).toMatchObject({
+      title: 'Structure',
+      body: 'Payload body',
+      imageUrl: 'https://example.com/img.png',
+    });
+    expect(payload.webpush.notification).toMatchObject({
+      title: 'Structure',
+      body: 'Payload body',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      image: 'https://example.com/img.png',
+    });
+    expect(payload.webpush.fcmOptions).toMatchObject({ link: '/story/story_x' });
+    expect(payload.data).toMatchObject({
+      title: 'Structure',
+      body: 'Payload body',
+      url: '/story/story_x',
+      storyId: 'story_x',
+      imageUrl: 'https://example.com/img.png',
+    });
   });
 });
 

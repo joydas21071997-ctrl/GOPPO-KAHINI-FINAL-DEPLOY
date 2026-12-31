@@ -129,6 +129,10 @@ const isAutomatedCrawler = (): boolean => {
 
 export default function App() {
   const [language, setLanguage] = useState<Language>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_LANG_KEY) : null;
+    if (saved === 'en') {
+      return 'en';
+    }
     if (typeof window !== 'undefined') {
       const initialRoute = parseLocationToRoute(
         window.location.pathname,
@@ -138,8 +142,8 @@ export default function App() {
       const matchedLang = resolveStoryLanguageForRoute(initialRoute, INITIAL_STORIES);
       if (matchedLang) return matchedLang;
     }
-    const saved = localStorage.getItem(STORAGE_LANG_KEY);
-    return saved === 'hi' ? 'hi' : 'bn';
+    if (saved === 'hi') return 'hi';
+    return 'bn';
   });
 
   const [authToken, setAuthToken] = useState<string | null>(() =>
@@ -459,7 +463,8 @@ export default function App() {
           storiesData,
         );
         const deepLang = resolveStoryLanguageForRoute(currentRoute, storiesData);
-        if (deepLang) {
+        const savedLang = localStorage.getItem(STORAGE_LANG_KEY);
+        if (deepLang && savedLang !== 'en') {
           setLanguage(deepLang);
         }
         if (currentRoute.view === 'episode' && currentRoute.storyId) {
@@ -556,9 +561,11 @@ export default function App() {
             setCfReturnNotice({
               kind: 'pending',
               message:
-                language === 'hi'
-                  ? `भुगतान अभी लंबित है (${pending.orderId})। पुष्टि होने पर कहानी अपने आप अनलॉक हो जाएगी।`
-                  : `পেমেন্ট এখনো পেন্ডিং আছে (${pending.orderId})। যাচাই সম্পন্ন হলে গল্পটি স্বয়ংক্রিয়ভাবে আনলক হবে।`,
+                language === 'en'
+                  ? `Payment is still pending (${pending.orderId}). The story will unlock automatically after verification.`
+                  : language === 'hi'
+                    ? `भुगतान अभी लंबित है (${pending.orderId})। पुष्टि होने पर कहानी अपने आप अनलॉक हो जाएगी।`
+                    : `পেমেন্ট এখনো পেন্ডিং আছে (${pending.orderId})। যাচাই সম্পন্ন হলে গল্পটি স্বয়ংক্রিয়ভাবে আনলক হবে।`,
             });
           }
           return 'pending';
@@ -569,9 +576,11 @@ export default function App() {
           setCfReturnNotice({
             kind: 'failed',
             message:
-              language === 'hi'
-                ? `भुगतान पूरा नहीं हुआ (${pending.orderId})। कोई भी पेड एपिसोड अनलॉक नहीं हुआ है।`
-                : `পেমেন্ট সম্পন্ন হয়নি (${pending.orderId})। কোনো পেইড পর্ব আনলক হয়নি।`,
+              language === 'en'
+                ? `Payment was not completed (${pending.orderId}). No paid episode was unlocked.`
+                : language === 'hi'
+                  ? `भुगतान पूरा नहीं हुआ (${pending.orderId})। कोई भी पेड एपिसोड अनलॉक नहीं हुआ है।`
+                  : `পেমেন্ট সম্পন্ন হয়নি (${pending.orderId})। কোনো পেইড পর্ব আনলক হয়নি।`,
           });
         }
         clearUrlParam();
@@ -1062,30 +1071,32 @@ export default function App() {
 
   const handleLanguageChange = (nextLang: Language) => {
     if (nextLang === language) return;
+    const nextContentLanguage = nextLang === 'en' ? 'bn' : nextLang;
     setLanguage(nextLang);
     if (activeRoute.view === 'story') {
       const currentStory = stories.find((s) => s.id === activeRoute.storyId);
-      if (currentStory && currentStory.language !== nextLang) {
+      if (currentStory && currentStory.language !== nextContentLanguage) {
         navigateTo({ view: 'home', category: 'audio' });
       }
     } else if (activeRoute.view === 'episode') {
       const found = findStoryByEpisodeId(activeRoute.episodeId, stories);
-      if (found && found.story.language !== nextLang) {
+      if (found && found.story.language !== nextContentLanguage) {
         navigateTo({ view: 'home', category: 'audio' });
       }
     }
   };
 
   // All published stories for the selected language, sorted newest/updated first
+  const contentLanguage = language === 'en' ? 'bn' : language;
   const publishedLanguageStories = useMemo(() => {
     return [...stories]
-      .filter((s) => s.language === language && s.publicationStatus === 'published')
+      .filter((s) => s.language === contentLanguage && s.publicationStatus === 'published')
       .sort((a, b) => {
         const timeA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
         const timeB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
         return timeB - timeA;
       });
-  }, [stories, language]);
+  }, [stories, contentLanguage]);
 
   const audioStories = useMemo(
     () => publishedLanguageStories.filter((s) => s.category === 'audio'),
@@ -1211,7 +1222,8 @@ export default function App() {
       );
       setActiveRoute(parsed);
       const matchedLang = resolveStoryLanguageForRoute(parsed, storiesRef.current);
-      if (matchedLang) {
+      const savedLang = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_LANG_KEY) : null;
+      if (matchedLang && savedLang !== 'en') {
         setLanguage(matchedLang);
       }
     };
@@ -1358,20 +1370,20 @@ export default function App() {
         canonicalPath = activeRoute.initialTab === 'account' ? '/account' : '/library';
         nextTitle =
           activeRoute.initialTab === 'account'
-            ? 'অ্যাকাউন্ট ও লগইন | Account – Goppo Kahini'
-            : 'আমার লাইব্রেরি | My Library – Goppo Kahini';
+            ? (language === 'en' ? 'Account & Login | Account – Goppo Kahini' : language === 'hi' ? 'अकाउंट और लॉगिन | Account – Goppo Kahini' : 'অ্যাকাউন্ট ও লগইন | Account – Goppo Kahini')
+            : (language === 'en' ? 'My Library | My Library – Goppo Kahini' : language === 'hi' ? 'माई लाइब्रेरी | My Library – Goppo Kahini' : 'আমার লাইব্রেরি | My Library – Goppo Kahini')
         nextDescription =
           'Manage your Goppo Kahini listener profile, playback progress, and unlocked stories.';
       } else if (activeRoute.view === 'affiliate') {
         canonicalPath = getRoutePath(activeRoute);
         nextTitle =
-          language === 'hi'
-            ? 'एफिलिएट प्रोग्राम (15%) | Affiliate Program – Goppo Kahini'
-            : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%) | Affiliate Program – Goppo Kahini';
+          language === 'en' ? 'Affiliate Program (15%) | Affiliate Program – Goppo Kahini' : language === 'hi'
+              ? 'एफिलिएट प्रोग्राम (15%) | Affiliate Program – Goppo Kahini'
+              : 'অ্যাফিলিয়েট প্রোগ্রাম (১৫%) | Affiliate Program – Goppo Kahini';
         nextDescription =
-          language === 'hi'
-            ? 'Goppo Kahini एफिलिएट पार्टनर प्रोग्राम — पहली पात्र स्टोरी टिकट बिक्री पर 15% कमीशन (डेमो प्रीव्यू)।'
-            : 'Goppo Kahini অ্যাফিলিয়েট পার্টনার প্রোগ্রাম — প্রথম যোগ্য স্টোরি টিকিট বিক্রয়ে ১৫% কমিশন (ডেমো প্রিভিউ)।';
+          language === 'en' ? 'Goppo Kahini Affiliate Partner Program — 15% commission on the first eligible story ticket sale (demo preview).' : language === 'hi'
+              ? 'Goppo Kahini एफिलिएट पार्टनर प्रोग्राम — पहली पात्र स्टोरी टिकट बिक्री पर 15% कमीशन (डेमो प्रीव्यू)।'
+              : 'Goppo Kahini অ্যাফিলিয়েট পার্টনার প্রোগ্রাম — প্রথম যোগ্য স্টোরি টিকিট বিক্রয়ে ১৫% কমিশন (ডেমো প্রিভিউ)।';
       } else if (activeRoute.view === 'admin') {
         canonicalPath = '/admin';
         nextTitle = 'Admin Studio – Goppo Kahini';
@@ -1645,12 +1657,12 @@ export default function App() {
               <ShieldCheck className="h-7 w-7" />
             </div>
             <h2 className="font-editorial text-xl font-bold">
-              {language === 'hi' ? 'भुगतान सफल!' : 'পেমেন্ট সফল!'}
+              {language === 'en' ? 'Payment Successful!' : language === 'hi' ? 'भुगतान सफल!' : 'পেমেন্ট সফল!'}
             </h2>
             <p className="text-sm text-emerald-200">
-              {language === 'hi'
-                ? 'Payment Successful! आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।'
-                : 'Payment Successful! Your story episodes have been permanently unlocked.'}
+              {language === 'en' ? 'Payment Successful! Your story episodes have been permanently unlocked.' : language === 'hi'
+                  ? 'Payment Successful! आपकी कहानी के सभी एपिसोड स्थायी रूप से अनलॉक हो गए हैं।'
+                  : 'Payment Successful! Your story episodes have been permanently unlocked.'}
             </p>
             <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 text-left text-xs space-y-1.5 text-[#C9C2B8]">
               {paymentSuccess.itemTitle && (
@@ -1683,12 +1695,12 @@ export default function App() {
               }}
               className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#059669] via-[#10B981] to-[#047857] hover:brightness-110 text-white font-semibold text-sm transition-all cursor-pointer"
             >
-              {language === 'hi' ? 'कहानी पर वापस जाएं' : 'Return to Story'}
+              {language === 'en' ? 'Return to Story' : language === 'hi' ? 'कहानी पर वापस जाएं' : 'Return to Story'}
             </button>
             <p className="text-[11px] text-[#A69E95]">
-              {language === 'hi'
-                ? 'आपको अपनी कहानी पर स्वतः वापस ले जाया जाएगा...'
-                : 'Returning to your story automatically...'}
+              {language === 'en' ? 'Returning to your story automatically...' : language === 'hi'
+                  ? 'आपको अपनी कहानी पर स्वतः वापस ले जाया जाएगा...'
+                  : 'Returning to your story automatically...'}
             </p>
           </div>
         </div>
@@ -1700,7 +1712,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="h-2 w-2 rounded-full bg-white animate-ping shrink-0" />
             <span className="truncate">
-              {language === 'bn'
+              {language === 'en' ? '📥 Keep the Goppo Kahini app installed on your device — access it directly with one click!' : language === 'bn'
                 ? '📥 Goppo Kahini অ্যাপটি আপনার ডিভাইসে ইনস্টল করে রাখুন — এক ক্লিকে সরাসরি প্রবেশ করুন!'
                 : '📥 Install Goppo Kahini Web App for instant cinematic access & offline ease!'}
             </span>
@@ -1712,7 +1724,7 @@ export default function App() {
               onClick={handleInstallApp}
               className="px-3 py-1 rounded-lg bg-black/30 hover:bg-black/50 text-white font-bold text-xs transition-colors cursor-pointer border border-white/20 shadow-sm"
             >
-              {language === 'bn' ? 'ইনস্টল করুন (Install)' : 'Install App'}
+              {language === 'en' ? 'Install' : language === 'bn' ? 'ইনস্টল করুন (Install)' : 'Install App'}
             </button>
             <button
               type="button"
@@ -1742,7 +1754,7 @@ export default function App() {
           navigateTo(parsed);
         }}
       />
-      <OfflineIndicator />
+      <OfflineIndicator language={language} />
 
       <Header
         language={language}
@@ -1859,6 +1871,7 @@ export default function App() {
                     story={featuredHeroStory}
                     allLanguageStories={visiblePublishedStories}
                     t={t}
+                    language={language}
                     user={user}
                     hasAccess={checkUserStoryAccess(featuredHeroStory)}
                     progressItem={getStoryProgress(featuredHeroStory.id, progress)}
@@ -1934,7 +1947,7 @@ export default function App() {
                           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-purple-500/20 to-pink-500/20 hover:from-purple-500/30 hover:to-pink-500/30 border border-purple-500/30 text-xs sm:text-sm font-semibold text-pink-300 whitespace-nowrap shrink-0 transition-all shadow-sm"
                         >
                           <Sparkles className="h-4 w-4 text-pink-400" />
-                          <span>🔥 বিশেষ অফার</span>
+                          <span>🔥 {language === 'en' ? 'Special Offer' : language === 'hi' ? 'विशेष ऑफर' : 'বিশেষ অফার'}</span>
                         </a>
                       )}
                   </div>
@@ -2378,6 +2391,7 @@ export default function App() {
                 <StoryDetailsView
                   story={targetStory}
                   t={t}
+                  language={language}
                   user={user}
                   authToken={authToken}
                   orders={orders}
@@ -2431,6 +2445,7 @@ export default function App() {
                   story={found.story}
                   episode={found.episode}
                   t={t}
+                  language={language}
                   user={user}
                   authToken={authToken}
                   orders={orders}
@@ -2572,6 +2587,7 @@ export default function App() {
               : undefined
           }
           t={t}
+          language={language}
         />
       )}
 
@@ -2671,6 +2687,7 @@ export default function App() {
         track={activeTrack}
         authToken={authToken}
         t={t}
+        language={language}
         canPlayEpisodes={activeTrack ? checkUserStoryAccess(activeTrack.story) : false}
         initialPositionSeconds={resumeSeconds}
         adSettings={adSettings}

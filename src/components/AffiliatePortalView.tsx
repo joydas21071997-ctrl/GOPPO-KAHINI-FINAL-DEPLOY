@@ -424,7 +424,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
         }
         setRegError(
           res.error ||
-            (language === 'hi' ? 'आवेदन सबमिट नहीं हो सका।' : 'আবেদন জমা করা যায়নি।'),
+            (language === 'en' ? 'Application could not be submitted.' : language === 'hi' ? 'आवेदन सबमिट नहीं हो सका।' : 'আবেদন জমা করা যায়নি।'),
         );
         return;
       }
@@ -452,7 +452,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       if (!res.ok) {
         setLinkNotice(
           res.error ||
-            (language === 'hi' ? 'लिंक नहीं बना।' : 'লিংক তৈরি হয়নি।'),
+            (language === 'en' ? 'Link could not be created.' : language === 'hi' ? 'लिंक नहीं बना।' : 'লিংক তৈরি হয়নি।'),
         );
         return;
       }
@@ -508,7 +508,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       if (!res.ok) {
         setWithdrawError(
           res.error ||
-            (language === 'hi' ? 'निकासी अनुरोध विफल हुआ।' : 'উত্তোলনের অনুরোধ ব্যর্থ হয়েছে।'),
+            (language === 'en' ? 'Withdrawal request failed.' : language === 'hi' ? 'निकासी अनुरोध विफल हुआ।' : 'উত্তোলনের অনুরোধ ব্যর্থ হয়েছে।'),
         );
         return;
       }
@@ -572,7 +572,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       if (!res.ok) {
         setPayError(
           res.error ||
-            (language === 'hi' ? 'भुगतान विवरण सहेजा नहीं गया।' : 'পেমেন্ট তথ্য সংরক্ষণ হয়নি।'),
+            (language === 'en' ? 'Payment details could not be saved.' : language === 'hi' ? 'भुगतान विवरण सहेजा नहीं गया।' : 'পেমেন্ট তথ্য সংরক্ষণ হয়নি।'),
         );
         return;
       }
@@ -592,7 +592,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       if (!res.ok) {
         setPayError(
           res.error ||
-            (language === 'hi' ? 'भुगतान विवरण हटाया नहीं गया।' : 'পেমেন্ট তথ্য মুছে ফেলা যায়নি।'),
+            (language === 'en' ? 'Payment details could not be removed.' : language === 'hi' ? 'भुगतान विवरण हटाया नहीं गया।' : 'পেমেন্ট তথ্য মুছে ফেলা যায়নি।'),
         );
         return;
       }
@@ -633,7 +633,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       if (!res.ok) {
         setProfileError(
           res.error ||
-            (language === 'hi' ? 'प्रोफ़ाइल अपडेट नहीं हुई।' : 'প্রোফাইল আপডেট হয়নি।'),
+            (language === 'en' ? 'Profile could not be updated.' : language === 'hi' ? 'प्रोफ़ाइल अपडेट नहीं हुई।' : 'প্রোফাইল আপডেট হয়নি।'),
         );
         return;
       }
@@ -699,6 +699,15 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
             >
               {s.common.hindi}
             </button>
+            <button
+              type="button"
+              onClick={() => onChangeLanguage('en')}
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                language === 'en' ? 'bg-[#8B2EFF] text-white' : 'text-[#C8BEE0] hover:text-white'
+              }`}
+            >
+              English
+            </button>
           </div>
         </div>
       </div>
@@ -716,7 +725,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
           role="status"
           className="rounded-xl bg-white/[0.04] border border-white/[0.08] p-3.5 text-xs text-[#C8BEE0]"
         >
-          {language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
+          {language === 'en' ? 'Loading affiliate data...' : language === 'hi' ? 'एफिलिएट डेटा लोड हो रहा है...' : 'অ্যাফিলিয়েট তথ্য লোড হচ্ছে...'}
         </div>
       )}
 
@@ -1233,7 +1242,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
             <div className="divide-y divide-white/[0.06]">
               {recentActivity.length === 0 && (
                 <p className="py-6 text-sm text-[#BFB5D6]">
-                  {language === 'hi' ? 'अभी कोई गतिविधि नहीं है।' : 'এখনো কোনো কার্যক্রম নেই।'}
+                  {language === 'en' ? 'No activity yet.' : language === 'hi' ? 'अभी कोई गतिविधि नहीं है।' : 'এখনো কোনো কার্যক্রম নেই।'}
                 </p>
               )}
               {recentActivity.map((item) => (
@@ -1243,7 +1252,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
                 >
                   <div className="space-y-0.5">
                     <p className="text-sm font-medium text-white">
-                      {language === 'hi' ? item.titleHi : item.titleBn}
+                      {language === 'en' ? (item.type === 'conversion' ? 'Sale Commission' : item.type === 'reversal' ? 'Commission Cancelled' : item.type === 'withdrawal' ? 'Withdrawal Request' : item.type === 'link' ? 'Referral Link Created' : item.titleBn) : language === 'hi' ? item.titleHi : item.titleBn}
                     </p>
                     <p className="text-xs text-[#BFB5D6]">
                       {language === 'hi' ? item.detailHi : item.detailBn}

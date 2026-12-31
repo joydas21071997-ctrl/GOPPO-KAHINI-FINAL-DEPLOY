@@ -7,6 +7,10 @@ coverage/
 .env*
 !.env.example
 .goppo-data/
+tests/e2e/.data/
+tests/e2e/.dist/
+test-results/
+playwright-report/
 *service-account*.json
 *serviceAccount*.json
 firebase-adminsdk-*.json
