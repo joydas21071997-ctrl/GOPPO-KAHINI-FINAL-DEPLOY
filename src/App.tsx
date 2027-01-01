@@ -2483,6 +2483,8 @@ export default function App() {
                 onChangeLanguage={handleLanguageChange}
                 t={t}
                 user={user}
+                authToken={authToken}
+                onUserUpdated={(updatedUser) => setUser(updatedUser)}
                 storiesInLanguage={visiblePublishedStories}
                 allStories={stories}
                 orders={orders}
@@ -2610,6 +2612,7 @@ export default function App() {
         user={user}
         authToken={authToken}
         sandboxModeEnabled={sandboxModeEnabled}
+        onUserUpdated={(updatedUser) => setUser(updatedUser)}
         onClose={() => setCheckoutTarget((prev) => ({ ...prev, open: false }))}
         onRequireLogin={() => {
           setCheckoutTarget((prev) => ({ ...prev, open: false }));

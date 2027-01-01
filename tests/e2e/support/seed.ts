@@ -35,6 +35,7 @@ export function buildE2ESeedState() {
       id: E2E_ACCOUNTS.buyer.userId,
       name: E2E_ACCOUNTS.buyer.name,
       email: E2E_ACCOUNTS.buyer.email,
+      phone: '9123456780',
       role: 'listener',
       preferredLanguage: 'bn',
       purchasedStoryIds: ['bn-zamindar-bari'],

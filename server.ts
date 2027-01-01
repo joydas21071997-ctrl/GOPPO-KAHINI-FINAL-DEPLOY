@@ -36,6 +36,7 @@ import {
   detectCashfreeEnvironment,
   fetchCashfreeOrderPayments,
   fetchCashfreeOrderStatus,
+  normalizeIndianMobile,
   verifyCashfreeWebhookSignature,
 } from './server/cashfree.ts';
 import {
@@ -43,6 +44,7 @@ import {
   deleteStoryFromFirestoreRest,
   fetchOrderLookupFromFirestoreRest,
   fetchPlatformSettingsFromFirestoreRest,
+  fetchUserPhoneFromFirestoreRest,
   fetchPublishedAdSettingsFromFirestoreRest,
   fetchStoryLookupFromFirestoreRest,
   hydrateCatalogFromFirestoreIfAvailable,
@@ -52,6 +54,7 @@ import {
   syncEntitlementToFirestoreRest,
   syncOrderToFirestoreRest,
   syncStoryToFirestoreRest,
+  syncUserPhoneToFirestoreRest,
   type OrderLookupResult,
   type StoryLookupResult,
 } from './server/firestoreSync.ts';
@@ -1246,6 +1249,56 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     });
   });
 
+  // Resolve the authenticated user's own saved phone number (never another user's).
+  const resolveAuthoritativeProfilePhone = async (user: UserProfile): Promise<string | null> => {
+    const local = normalizeIndianMobile(user.phone);
+    if (local) return local;
+    if (isProdRuntime()) {
+      const uid = user.firebaseUid || user.id;
+      const cloud = await fetchUserPhoneFromFirestoreRest(uid);
+      const normalized = normalizeIndianMobile(cloud || undefined);
+      if (normalized) {
+        user.phone = normalized;
+        saveState();
+        return normalized;
+      }
+    }
+    return null;
+  };
+
+  // GET /api/profile - return the authenticated user's own profile (including saved phone)
+  app.get('/api/profile', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    await resolveAuthoritativeProfilePhone(user);
+    res.json({ user });
+  });
+
+  // POST /api/profile - update the authenticated user's own profile phone number
+  app.post('/api/profile', async (req: Request, res: Response) => {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const normalized = normalizeIndianMobile(rawPhone);
+    if (!normalized) {
+      res.status(400).json({
+        error: 'Enter a valid 10-digit Indian mobile number (starting with 6-9).',
+        reason: 'INVALID_PHONE',
+      });
+      return;
+    }
+    user.phone = normalized;
+    saveState();
+    await syncUserPhoneToFirestoreRest(user).catch(() => false);
+    res.json({ ok: true, user });
+  });
+
   // ---------------------------------------------------------------------------
   // LISTENER-ONLY EMAIL LOGIN / FREE REGISTRATION (Zero Admin/Editor Elevation)
   // ---------------------------------------------------------------------------
@@ -1522,10 +1575,31 @@ function isUploadFilePubliclyAccessible(fileName: string): {
         ? req.body.paymentMethod
         : 'upi';
     const language: Language = req.body?.language === 'hi' ? 'hi' : 'bn';
-    const customerPhone =
-      typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim() : undefined;
     const requestedReturnPath =
       typeof req.body?.returnPath === 'string' ? req.body.returnPath.trim() : '';
+
+    // The saved profile phone is the only allowed source for Cashfree customer_phone.
+    const profilePhone = await resolveAuthoritativeProfilePhone(user);
+    if (!profilePhone) {
+      res.status(400).json({
+        error: 'A valid Indian mobile number is required before checkout. Add your phone number in your profile.',
+        reason: 'PHONE_REQUIRED',
+        user,
+      });
+      return;
+    }
+    const requestedPhoneRaw =
+      typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim() : '';
+    if (requestedPhoneRaw) {
+      const requestedPhone = normalizeIndianMobile(requestedPhoneRaw);
+      if (!requestedPhone || requestedPhone !== profilePhone) {
+        res.status(400).json({
+          error: 'The phone number does not match your saved profile phone number.',
+          reason: 'PHONE_MISMATCH',
+        });
+        return;
+      }
+    }
 
     let amountInr = NPASS_MONTHLY_PRICE_INR;
     let itemTitle = 'N Pass Monthly Membership';
@@ -1625,7 +1699,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           customerId: user.firebaseUid || user.id,
           customerName: user.name,
           customerEmail: user.email,
-          customerPhone,
+          customerPhone: profilePhone,
           returnUrl: `${publicBase}${returnPath}?cf_order_id={order_id}`,
           notifyUrl: `${publicBase}/api/cashfree/webhook`,
           orderNote: `Goppo Kahini - ${itemTitle}`,

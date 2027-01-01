@@ -186,6 +186,17 @@ async function runTests() {
       });
       assert.equal(aliceAuth.status, 200);
 
+      // Checkout requires the authenticated user's own valid phone number
+      const alicePhoneSave = await fetch(`${baseUrl}/api/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok.alice.jwt',
+        },
+        body: JSON.stringify({ phone: '9876500002' }),
+      });
+      assert.equal(alicePhoneSave.status, 200);
+
       const hijackAlice = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -623,6 +634,17 @@ async function runTests() {
           ],
         }),
       });
+
+      // Checkout requires the authenticated user's own valid phone number
+      const bobPhoneSave = await fetch(`${baseUrl}/api/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok.bob.jwt',
+        },
+        body: JSON.stringify({ phone: '9876500001' }),
+      });
+      assert.equal(bobPhoneSave.status, 200);
 
       // Bob creates order
       const bobOrderRes = await fetch(`${baseUrl}/api/orders`, {

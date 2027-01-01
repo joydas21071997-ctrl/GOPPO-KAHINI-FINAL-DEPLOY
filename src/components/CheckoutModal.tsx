@@ -18,6 +18,7 @@ import type {
   UserProfile,
 } from '../types/content';
 import type { UIStrings } from '../i18n/translations';
+import { normalizeIndianMobile } from '../utils/phone';
 
 interface CashfreeSdkInstance {
   checkout: (options: {
@@ -93,6 +94,7 @@ interface CheckoutModalProps {
   user: UserProfile | null;
   authToken: string | null;
   sandboxModeEnabled?: boolean;
+  onUserUpdated?: (user: UserProfile) => void;
   onClose: () => void;
   onRequireLogin: () => void;
   onOrderUpdated: (payload: {
@@ -113,6 +115,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   user,
   authToken,
   sandboxModeEnabled = false,
+  onUserUpdated,
   onClose,
   onRequireLogin,
   onOrderUpdated,
@@ -124,6 +127,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [gatewayMessage, setGatewayMessage] = useState<string | null>(null);
   const [paymentErrorKind, setPaymentErrorKind] = useState<'unconfigured' | 'pending_payment' | 'payment_failed'>('payment_failed');
+  const [savedPhone, setSavedPhone] = useState<string>('');
+  const [phoneInput, setPhoneInput] = useState<string>('');
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [phoneNotice, setPhoneNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -133,8 +141,40 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setSandboxBusy(false);
       setGatewayMessage(null);
       setPaymentErrorKind('payment_failed');
+      setPhoneError(null);
+      setPhoneNotice(null);
     }
   }, [isOpen, story?.id, itemType]);
+
+  // Load the authenticated user's own saved phone number from the profile endpoint.
+  useEffect(() => {
+    if (!isOpen) return;
+    const initialPhone = normalizeIndianMobile(user?.phone) || '';
+    setSavedPhone(initialPhone);
+    setPhoneInput(initialPhone);
+    if (!user || !authToken) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/profile', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        const fetchedPhone = normalizeIndianMobile(data?.user?.phone);
+        if (!cancelled && fetchedPhone) {
+          setSavedPhone(fetchedPhone);
+          setPhoneInput(fetchedPhone);
+          if (data.user) onUserUpdated?.(data.user);
+        }
+      } catch {
+        // Non-blocking: checkout still requires a valid saved phone before paying.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user?.id, authToken]);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -165,6 +205,78 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     error?: string;
   }
 
+  const handleSavePhone = async (): Promise<boolean> => {
+    if (!authToken) {
+      setPhoneError(
+        language === 'en'
+          ? 'Please sign in again to save your phone number.'
+          : language === 'hi'
+            ? 'फ़ोन नंबर सहेजने के लिए फिर से लॉगिन करें।'
+            : 'ফোন নম্বর সংরক্ষণ করতে আবার লগইন করুন।',
+      );
+      return false;
+    }
+    const normalized = normalizeIndianMobile(phoneInput);
+    if (!normalized) {
+      setPhoneNotice(null);
+      setPhoneError(
+        language === 'en'
+          ? 'Enter a valid 10-digit Indian mobile number (starting with 6-9).'
+          : language === 'hi'
+            ? 'सही 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें (6-9 से शुरू)।'
+            : 'সঠিক ১০ সংখ্যার ভারতীয় মোবাইল নম্বর দিন (৬-৯ দিয়ে শুরু)।',
+      );
+      return false;
+    }
+    setPhoneBusy(true);
+    setPhoneError(null);
+    setPhoneNotice(null);
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ phone: normalized }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPhoneError(
+          data.error ||
+            (language === 'en'
+              ? 'Could not save your phone number.'
+              : language === 'hi'
+                ? 'फ़ोन नंबर सहेजा नहीं जा सका।'
+                : 'ফোন নম্বর সংরক্ষণ করা যায়নি।'),
+        );
+        return false;
+      }
+      setSavedPhone(normalized);
+      setPhoneInput(normalized);
+      if (data.user) onUserUpdated?.(data.user);
+      setPhoneNotice(
+        language === 'en'
+          ? 'Phone number saved.'
+          : language === 'hi'
+            ? 'फ़ोन नंबर सहेजा गया।'
+            : 'ফোন নম্বর সংরক্ষিত হয়েছে।',
+      );
+      return true;
+    } catch {
+      setPhoneError(
+        language === 'en'
+          ? 'Network error. Please try again.'
+          : language === 'hi'
+            ? 'नेटवर्क समस्या। फिर से प्रयास करें।'
+            : 'নেটওয়ার্ক সমস্যা। আবার চেষ্টা করুন।',
+      );
+      return false;
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
   const createBackendOrder = async (): Promise<CreatedOrderResponse | null> => {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -177,6 +289,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         storyId: story?.id,
         paymentMethod,
         language,
+        customerPhone: savedPhone,
         returnPath:
           typeof window !== 'undefined'
             ? `${window.location.pathname}${window.location.search}`
@@ -382,6 +495,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       onRequireLogin();
       return;
     }
+    if (!normalizeIndianMobile(savedPhone)) {
+      setPaymentErrorKind('payment_failed');
+      setGatewayMessage(
+        language === 'en'
+          ? 'Add and save a valid Indian mobile number before checkout.'
+          : language === 'hi'
+            ? 'चेकआउट से पहले एक वैध भारतीय मोबाइल नंबर जोड़ें और सहेजें।'
+            : 'চেকআউটের আগে একটি সঠিক ভারতীয় মোবাইল নম্বর যোগ করুন ও সংরক্ষণ করুন।',
+      );
+      return;
+    }
     setGatewayMessage(null);
     setCheckoutState('pending');
     try {
@@ -524,6 +648,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setCheckoutState('ready');
   };
 
+  const validSavedPhone = normalizeIndianMobile(savedPhone);
+
   // All hooks above this line must run unconditionally.
   if (!isOpen) return null;
 
@@ -609,6 +735,65 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* STATE 1: READY TO PAY */}
               {checkoutState === 'ready' && (
                 <div className="space-y-4">
+                  <div className="space-y-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
+                    <label className="block text-xs font-medium text-[#A69E95]">
+                      {language === 'en' ? 'Mobile Number for Payment' : language === 'hi' ? 'भुगतान के लिए मोबाइल नंबर' : 'পেমেন্টের জন্য মোবাইল নম্বর'}
+                    </label>
+                    {validSavedPhone ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-num text-sm font-semibold text-[#F5F2EB]">+91 {validSavedPhone}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSavedPhone('');
+                            setPhoneNotice(null);
+                            setPhoneError(null);
+                          }}
+                          className="text-xs font-semibold text-red-400 hover:text-red-300 cursor-pointer"
+                        >
+                          {language === 'en' ? 'Change' : language === 'hi' ? 'बदलें' : 'পরিবর্তন করুন'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            autoComplete="tel"
+                            value={phoneInput}
+                            onChange={(e) => {
+                              setPhoneInput(e.target.value);
+                              setPhoneError(null);
+                              setPhoneNotice(null);
+                            }}
+                            placeholder={language === 'en' ? '10-digit mobile number' : language === 'hi' ? '10 अंकों का मोबाइल नंबर' : '১০ সংখ্যার মোবাইল নম্বর'}
+                            className="flex-1 h-10 px-3 rounded-xl bg-[#0B090E] border border-white/[0.08] text-sm text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                          />
+                          <button
+                            type="button"
+                            disabled={phoneBusy}
+                            onClick={() => void handleSavePhone()}
+                            className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#B91C1C] hover:brightness-110 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {phoneBusy
+                              ? language === 'en' ? 'Saving...' : language === 'hi' ? 'सहेज रहे हैं...' : 'সংরক্ষণ হচ্ছে...'
+                              : language === 'en' ? 'Save Phone' : language === 'hi' ? 'फ़ोन सहेजें' : 'ফোন সংরক্ষণ করুন'}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-[#A69E95]/80">
+                          {language === 'en'
+                            ? 'A valid mobile number is required before you can pay. It is saved to your profile.'
+                            : language === 'hi'
+                              ? 'भुगतान से पहले एक वैध मोबाइल नंबर आवश्यक है। यह आपकी प्रोफ़ाइल में सहेजा जाएगा।'
+                              : 'পেমেন্ট করার আগে একটি সঠিক মোবাইল নম্বর প্রয়োজন। এটি আপনার প্রোফাইলে সংরক্ষিত হবে।'}
+                        </p>
+                      </div>
+                    )}
+                    {phoneError && <p className="text-xs text-red-300">{phoneError}</p>}
+                    {phoneNotice && <p className="text-xs text-emerald-300">{phoneNotice}</p>}
+                  </div>
+
                   <div className="space-y-2">
                     <label className="block text-xs font-medium text-[#A69E95]">
                       {t.checkout.selectPaymentMethod}
@@ -645,8 +830,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                   <button
                     type="button"
+                    disabled={!validSavedPhone}
                     onClick={handleStandardPaymentAttempt}
-                    className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#B91C1C] hover:brightness-110 text-white font-semibold text-sm transition-all shadow-lg shadow-red-950/30 cursor-pointer"
+                    className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#B91C1C] hover:brightness-110 text-white font-semibold text-sm transition-all shadow-lg shadow-red-950/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {t.checkout.proceedToPay} · <span className="font-mono-num">₹{amountInr}</span>
                   </button>

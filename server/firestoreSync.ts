@@ -509,6 +509,42 @@ export async function fetchOrderLookupFromFirestoreRest(
   }
 }
 
+export async function syncUserPhoneToFirestoreRest(user: UserProfile): Promise<boolean> {
+  const uid = user.firebaseUid || user.id;
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return false;
+  const digits = String(user.phone || '').replace(/\D/g, '');
+  const phone = digits.length > 10 ? digits.slice(-10) : digits;
+  if (!/^[6-9]\d{9}$/.test(phone)) return false;
+  return patchDoc(`users/${encodeURIComponent(uid)}`, {
+    uid,
+    phone,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function fetchUserPhoneFromFirestoreRest(uid: string): Promise<string | null> {
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return null;
+  const baseUrl = getDocBaseUrl();
+  const token = await getCloudMetadataAccessToken();
+  if (!baseUrl || !token) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}/users/${encodeURIComponent(uid)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { fields?: Record<string, FirestoreValue> };
+    const phoneVal = data?.fields?.phone;
+    return phoneVal && 'stringValue' in phoneVal ? phoneVal.stringValue : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function syncEntitlementToFirestoreRest(
   user: UserProfile,
   ent: StoryTicketEntitlement,
