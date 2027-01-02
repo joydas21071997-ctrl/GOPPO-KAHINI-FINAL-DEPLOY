@@ -7,7 +7,7 @@ import {
   isStandaloneDisplayMode,
   readPendingCheckout,
   savePendingCheckout,
-  shouldUseSelfRedirect,
+  getCashfreeRedirectTarget,
   isSafeReturnPath,
   sanitizeReturnPath,
 } from '../src/utils/pendingCheckout';
@@ -61,19 +61,8 @@ describe('pending checkout storage', () => {
 });
 
 describe('cashfree redirect target', () => {
-  test('uses same-window redirect for mobile or installed PWA', () => {
-    expect(
-      shouldUseSelfRedirect({ userAgent: 'Mozilla/5.0 (Linux; Android 14)', isStandalone: false }),
-    ).toBe(true);
-    expect(
-      shouldUseSelfRedirect({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', isStandalone: true }),
-    ).toBe(true);
-  });
-
-  test('keeps popup checkout on desktop browsers', () => {
-    expect(
-      shouldUseSelfRedirect({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', isStandalone: false }),
-    ).toBe(false);
+  test('always uses same-window redirect on desktop, mobile and installed PWA', () => {
+    expect(getCashfreeRedirectTarget()).toBe('_self');
   });
 
   test('standalone detection is safe without window', () => {

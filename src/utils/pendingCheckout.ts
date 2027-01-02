@@ -96,15 +96,8 @@ export function isStandaloneDisplayMode(): boolean {
   return false;
 }
 
-export function isMobileUserAgent(userAgent: string): boolean {
-  return /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(userAgent || '');
-}
-
-export function shouldUseSelfRedirect(params: {
-  userAgent: string;
-  isStandalone: boolean;
-}): boolean {
-  return params.isStandalone || isMobileUserAgent(params.userAgent);
+export function getCashfreeRedirectTarget(): '_self' {
+  return '_self';
 }
 
 export function getPendingVerifyRetryDelayMs(attempt: number): number {
