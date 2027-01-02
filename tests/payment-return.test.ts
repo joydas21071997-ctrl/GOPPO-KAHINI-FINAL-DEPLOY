@@ -283,6 +283,12 @@ describe('payment verification retry', () => {
     const pendingData = await pendingRes.json();
     expect(pendingData.reason).toBe('PAYMENT_NOT_COMPLETED');
     expect(pendingData.verified).toBe(false);
+    const pendingBootRes = await fetch(`${baseUrl}/api/bootstrap`, {
+      headers: { Authorization: `Bearer ${login.token}` },
+    });
+    expect(pendingBootRes.status).toBe(200);
+    const pendingBoot = await pendingBootRes.json();
+    expect(pendingBoot.user?.storyEntitlements?.[STORY_ID]).toBeUndefined();
 
     cfStatus = 'PAID';
     cfPayments = [
@@ -362,6 +368,51 @@ describe('payment return path safety', () => {
     expect(res.status).toBe(200);
     expect(lastCreateBody?.order_meta).toMatchObject({
       return_url: `${EXPECTED_BASE}/series/${STORY_ID}?cf_order_id={order_id}`,
+    });
+  });
+
+  test('appends cf_order_id with & when the return path already has a query string', async () => {
+    const login = await loginListenerWithPhone();
+    const res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${login.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+        returnPath: `/series/${STORY_ID}?ref=home`,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(lastCreateBody?.order_meta).toMatchObject({
+      return_url: `${EXPECTED_BASE}/series/${STORY_ID}?ref=home&cf_order_id={order_id}`,
+    });
+  });
+
+  test('N Pass return path with a query string remains valid', async () => {
+    const login = await loginListenerWithPhone();
+    const res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${login.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'npass_monthly',
+        paymentMethod: 'upi',
+        language: 'bn',
+        returnPath: '/library?tab=account',
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(lastCreateBody?.order_meta).toMatchObject({
+      return_url: `${EXPECTED_BASE}/library?tab=account&cf_order_id={order_id}`,
     });
   });
 });

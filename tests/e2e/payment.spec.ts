@@ -227,4 +227,79 @@ test.describe('E. Payment UI (mocked only)', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.locator('main h1')).toHaveText(STORY_TITLE);
   });
+
+  test('Cashfree return URL with cf_order_id verifies payment and shows the success screen', async ({
+    page,
+  }) => {
+    await loginWithLocalMock(page, E2E_ACCOUNTS.buyer.email);
+    const token = await page.evaluate(() => localStorage.getItem('goppo_kahini_token'));
+    const bootstrapRes = await page.request.get('/api/bootstrap', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const bootstrap = await bootstrapRes.json();
+    const returnOrderId = 'GK-E2E-RETURN-1';
+    const verifiedOrder = baseOrder({
+      orderId: returnOrderId,
+      status: 'VERIFIED',
+      gatewayProvider: 'cashfree',
+      verifiedAt: new Date().toISOString(),
+    });
+    let verifyCalls = 0;
+
+    await page.route(`**/api/orders/${returnOrderId}/verify`, async (route) => {
+      verifyCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          verified: true,
+          alreadyVerified: false,
+          order: verifiedOrder,
+          user: { ...bootstrap.user, purchasedStoryIds: [STORY_ID] },
+          orders: [verifiedOrder],
+        }),
+      });
+    });
+
+    await page.goto(`${STORY_PATH}?cf_order_id=${returnOrderId}`, { waitUntil: 'networkidle' });
+
+    const successDialog = page.getByRole('dialog', { name: 'Payment Successful' });
+    await expect(successDialog).toBeVisible({ timeout: 10_000 });
+    await expect(successDialog).toContainText(returnOrderId);
+    await expect(page).not.toHaveURL(/cf_order_id=/);
+    expect(verifyCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  test('Cashfree return with an unverified payment does not show success or unlock the story', async ({
+    page,
+  }) => {
+    await loginWithLocalMock(page, E2E_ACCOUNTS.buyer.email);
+    const returnOrderId = 'GK-E2E-RETURN-2';
+    const pendingOrder = baseOrder({
+      orderId: returnOrderId,
+      status: 'PENDING',
+      gatewayProvider: 'cashfree',
+    });
+
+    await page.route(`**/api/orders/${returnOrderId}/verify`, async (route) => {
+      await route.fulfill({
+        status: 402,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          verified: false,
+          reason: 'PAYMENT_NOT_COMPLETED',
+          order: pendingOrder,
+          orders: [pendingOrder],
+        }),
+      });
+    });
+
+    await page.goto(`${STORY_PATH}?cf_order_id=${returnOrderId}`, { waitUntil: 'networkidle' });
+
+    await expect(
+      page.getByRole('status').filter({ hasText: returnOrderId }),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('dialog', { name: 'Payment Successful' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'টিকিট কিনুন · ₹9' }).first()).toBeVisible();
+  });
 });

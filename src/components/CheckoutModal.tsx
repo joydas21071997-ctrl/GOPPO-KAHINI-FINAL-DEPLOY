@@ -3,11 +3,10 @@ import { AlertCircle, CheckCircle2, CreditCard, Loader2, RefreshCw, ShieldCheck,
 import {
   buildPendingCheckoutRecord,
   clearPendingCheckout,
+  getCashfreeRedirectTarget,
   getPendingVerifyRetryDelayMs,
-  isStandaloneDisplayMode,
   readPendingCheckout,
   savePendingCheckout,
-  shouldUseSelfRedirect,
 } from '../utils/pendingCheckout';
 import type {
   CheckoutState,
@@ -23,7 +22,7 @@ import { normalizeIndianMobile } from '../utils/phone';
 interface CashfreeSdkInstance {
   checkout: (options: {
     paymentSessionId: string;
-    redirectTarget?: '_self' | '_blank' | '_top' | '_modal';
+    redirectTarget?: '_self' | '_blank' | '_top';
   }) => Promise<{
     error?: { message?: string; code?: string };
     redirect?: boolean;
@@ -528,20 +527,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setActiveOrder(created);
 
       if (createdRes.gatewayProvider === 'cashfree' && createdRes.paymentSessionId) {
-        const useSelfRedirect = shouldUseSelfRedirect({
-          userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
-          isStandalone: isStandaloneDisplayMode(),
-        });
-        if (useSelfRedirect) {
-          setCheckoutState('redirecting');
-        }
+        setCheckoutState('redirecting');
         const CashfreeFactory = await loadCashfreeJsSdk();
         const cashfree = CashfreeFactory({
           mode: (createdRes.cashfreeMode || cashfreeMode) === 'sandbox' ? 'sandbox' : 'production',
         });
         const cfResult = await cashfree.checkout({
           paymentSessionId: createdRes.paymentSessionId,
-          redirectTarget: useSelfRedirect ? '_self' : '_modal',
+          redirectTarget: getCashfreeRedirectTarget(),
         });
 
         if (cfResult?.redirect) {

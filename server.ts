@@ -1806,6 +1806,8 @@ function isUploadFilePubliclyAccessible(fileName: string): {
     if (liveConnected && gatewayCfg.provider === 'cashfree' && amountInr > 0) {
       try {
         const publicBase = resolveOrderReturnBaseUrl(req);
+        const returnSeparator = returnPath.includes('?') ? '&' : '?';
+        const returnUrl = `${publicBase}${returnPath}${returnSeparator}cf_order_id={order_id}`;
         const cfRes = await createCashfreeOrder({
           keyId: gatewayCfg.keyId,
           keySecret: gatewayCfg.keySecret,
@@ -1816,7 +1818,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
           customerName: user.name,
           customerEmail: user.email,
           customerPhone: profilePhone,
-          returnUrl: `${publicBase}${returnPath}?cf_order_id={order_id}`,
+          returnUrl,
           notifyUrl: `${publicBase}/api/cashfree/webhook`,
           orderNote: `Goppo Kahini - ${itemTitle}`,
         });
