@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { applicationDefault } from 'firebase-admin/app';
 import { getFirebaseRuntimeConfig } from './firebaseAuth.ts';
 import type {
   AdSettings,
@@ -74,11 +76,60 @@ export async function getCloudMetadataAccessToken(): Promise<string | null> {
   }
 }
 
+let cachedAdcToken: { token: string; expiresAt: number } | null = null;
+
+async function getApplicationDefaultAccessToken(): Promise<string | null> {
+  if (process.env.GOPPO_DISABLE_CLOUD_METADATA === 'true' || process.env.NODE_ENV === 'test') {
+    return null;
+  }
+  const credPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (!credPath) {
+    const wellKnown = process.env.APPDATA
+      ? path.join(process.env.APPDATA, 'gcloud', 'application_default_credentials.json')
+      : path.join(os.homedir(), '.config', 'gcloud', 'application_default_credentials.json');
+    try {
+      if (!fs.existsSync(wellKnown)) return null;
+    } catch {
+      return null;
+    }
+  }
+  const now = Date.now();
+  if (cachedAdcToken && cachedAdcToken.expiresAt > now + 30_000) {
+    return cachedAdcToken.token;
+  }
+  try {
+    const credential = applicationDefault();
+    const token = await credential.getAccessToken();
+    if (!token.access_token) return null;
+    const expiresIn = Number(token.expires_in) || 300;
+    cachedAdcToken = {
+      token: token.access_token,
+      expiresAt: now + Math.max(60, expiresIn) * 1000,
+    };
+    return cachedAdcToken.token;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveAuthToken(preferredBearer?: string): Promise<string | null> {
   if (preferredBearer && preferredBearer.split('.').length === 3) {
     return preferredBearer;
   }
   return getCloudMetadataAccessToken();
+}
+
+// Server credentials are preferred so profile writes work under Firestore rules
+// in Cloud Run and in development/staging with Application Default Credentials.
+async function resolveProfileAuthToken(preferredBearer?: string): Promise<string | null> {
+  const metadataToken = await getCloudMetadataAccessToken();
+  if (metadataToken) return metadataToken;
+  const adcToken = await getApplicationDefaultAccessToken();
+  if (adcToken) return adcToken;
+  if (preferredBearer && preferredBearer.split('.').length === 3) {
+    return preferredBearer;
+  }
+  return null;
 }
 
 function getDocBaseUrl(): string | null {
@@ -154,19 +205,106 @@ function decodeValue(val: FirestoreValue): unknown {
   return null;
 }
 
-async function patchDoc(
+export type UserPhoneLookupResult =
+  | { status: 'found'; phone: string | null }
+  | { status: 'not_found' }
+  | { status: 'unavailable' };
+
+export type UserPhoneWriteResult = 'ok' | 'not_found' | 'unavailable' | 'failed';
+
+export type UserProfileFieldsWriteResult = 'ok' | 'not_found' | 'unavailable';
+
+export interface UserProfileFieldsUpdate {
+  name?: string;
+  preferredLanguage?: UserProfile['preferredLanguage'];
+}
+
+export interface UserProfilePhoneStore {
+  readPhone(uid: string, preferredBearer?: string): Promise<UserPhoneLookupResult>;
+  savePhone(user: UserProfile, preferredBearer?: string): Promise<UserPhoneWriteResult>;
+  updateProfileFields(
+    uid: string,
+    fields: UserProfileFieldsUpdate,
+    preferredBearer?: string,
+  ): Promise<UserProfileFieldsWriteResult>;
+  ensureUserDocument(
+    uid: string,
+    fields: UserProfileFieldsUpdate,
+    preferredBearer?: string,
+  ): Promise<UserProfileFieldsWriteResult>;
+}
+
+export type FirestorePatchPrecondition = 'none' | 'must_exist' | 'must_not_exist';
+
+interface FirestoreErrorInfo {
+  status?: string;
+  message?: string;
+}
+
+async function readFirestoreErrorInfo(res: Response): Promise<FirestoreErrorInfo> {
+  try {
+    const raw = await res.text();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as {
+      error?: { status?: string; message?: string };
+    };
+    return { status: parsed?.error?.status, message: parsed?.error?.message };
+  } catch {
+    return {};
+  }
+}
+
+function isGenuineMissingDocumentError(res: Response, info: FirestoreErrorInfo): boolean {
+  if (res.status !== 404) return false;
+  const msg = (info.message || '').toLowerCase();
+  if (!msg) return false;
+  // Configuration failures also return HTTP 404. Never treat them as a missing profile.
+  if (/project[^/]{0,120}(not found|does not exist)/i.test(msg)) return false;
+  if (/database[^/]{0,120}(not found|does not exist)/i.test(msg)) return false;
+  if (msg.includes('no document to update')) return true;
+  return msg.includes('document') && (msg.includes('not found') || msg.includes('does not exist'));
+}
+
+export function buildFirestorePatchUrl(
+  baseUrl: string,
+  docPath: string,
+  payload: Record<string, unknown>,
+  precondition: FirestorePatchPrecondition = 'none',
+): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(payload)) {
+    if (value !== undefined) {
+      params.append('updateMask.fieldPaths', key);
+    }
+  }
+  if (precondition === 'must_exist') {
+    params.set('currentDocument.exists', 'true');
+  } else if (precondition === 'must_not_exist') {
+    params.set('currentDocument.exists', 'false');
+  }
+  const query = params.toString();
+  return `${baseUrl}/${docPath}${query ? `?${query}` : ''}`;
+}
+
+async function patchDocWithStatus(
   docPath: string,
   payload: Record<string, unknown>,
   preferredBearer?: string,
-): Promise<boolean> {
+  precondition: FirestorePatchPrecondition = 'none',
+  preferServerCredentials = false,
+): Promise<'ok' | 'not_found' | 'exists' | 'unavailable'> {
+  const hasDefinedFields = Object.values(payload).some((value) => value !== undefined);
+  if (!hasDefinedFields) return 'unavailable';
   const baseUrl = getDocBaseUrl();
-  const token = await resolveAuthToken(preferredBearer);
-  if (!baseUrl || !token) return false;
+  const token = preferServerCredentials
+    ? await resolveProfileAuthToken(preferredBearer)
+    : await resolveAuthToken(preferredBearer);
+  if (!baseUrl || !token) return 'unavailable';
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const res = await fetch(`${baseUrl}/${docPath}`, {
+    const res = await fetch(buildFirestorePatchUrl(baseUrl, docPath, payload, precondition), {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -176,21 +314,41 @@ async function patchDoc(
       signal: controller.signal,
     });
     if (!res.ok) {
+      const info = await readFirestoreErrorInfo(res);
+      if (precondition === 'must_exist' && isGenuineMissingDocumentError(res, info)) {
+        return 'not_found';
+      }
+      if (
+        precondition === 'must_not_exist' &&
+        res.status === 409 &&
+        ((info.status || '').toUpperCase() === 'ALREADY_EXISTS' ||
+          /already exists/i.test(info.message || ''))
+      ) {
+        return 'exists';
+      }
       if (process.env.NODE_ENV !== 'test' && process.env.GOPPO_NO_AUTOSTART !== 'true') {
         console.warn(`[FirestoreSync] PATCH ${docPath} failed with HTTP ${res.status}`);
       }
-      return false;
+      return 'unavailable';
     }
-    return true;
+    return 'ok';
   } catch (err) {
     if (process.env.NODE_ENV !== 'test' && process.env.GOPPO_NO_AUTOSTART !== 'true') {
       const msg = err instanceof Error ? err.message : 'network error';
       console.warn(`[FirestoreSync] PATCH ${docPath} error: ${msg}`);
     }
-    return false;
+    return 'unavailable';
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function patchDoc(
+  docPath: string,
+  payload: Record<string, unknown>,
+  preferredBearer?: string,
+): Promise<boolean> {
+  return (await patchDocWithStatus(docPath, payload, preferredBearer, 'none')) === 'ok';
 }
 
 async function deleteDoc(docPath: string, preferredBearer?: string): Promise<boolean> {
@@ -366,14 +524,19 @@ export async function deleteEditorFromFirestoreRest(
 export async function syncOrderToFirestoreRest(
   order: OrderRecord,
   user?: UserProfile,
+  preferredBearer?: string,
 ): Promise<boolean> {
   const safeOrderId = order.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
   const firestoreUserId = user?.firebaseUid || order.userId;
-  return patchDoc(`orders/${encodeURIComponent(safeOrderId)}`, {
-    ...order,
-    userId: firestoreUserId,
-    orderId: safeOrderId,
-  });
+  return patchDoc(
+    `orders/${encodeURIComponent(safeOrderId)}`,
+    {
+      ...order,
+      userId: firestoreUserId,
+      orderId: safeOrderId,
+    },
+    preferredBearer,
+  );
 }
 
 export type StoryLookupResult =
@@ -509,9 +672,126 @@ export async function fetchOrderLookupFromFirestoreRest(
   }
 }
 
+export async function syncUserPhoneToFirestoreRest(
+  user: UserProfile,
+  preferredBearer?: string,
+): Promise<UserPhoneWriteResult> {
+  const uid = user.firebaseUid || user.id;
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return 'failed';
+  const digits = String(user.phone || '').replace(/\D/g, '');
+  const phone = digits.length > 10 ? digits.slice(-10) : digits;
+  if (!/^[6-9]\d{9}$/.test(phone)) return 'failed';
+  const status = await patchDocWithStatus(
+    `users/${encodeURIComponent(uid)}`,
+    {
+      uid,
+      phone,
+      updatedAt: new Date().toISOString(),
+    },
+    preferredBearer,
+    'must_exist',
+    true,
+  );
+  if (status === 'ok') return 'ok';
+  if (status === 'not_found') return 'not_found';
+  return 'unavailable';
+}
+
+export async function fetchUserPhoneFromFirestoreRest(
+  uid: string,
+  preferredBearer?: string,
+): Promise<UserPhoneLookupResult> {
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return { status: 'not_found' };
+  const baseUrl = getDocBaseUrl();
+  const token = await resolveProfileAuthToken(preferredBearer);
+  if (!baseUrl || !token) return { status: 'unavailable' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${baseUrl}/users/${encodeURIComponent(uid)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const info = await readFirestoreErrorInfo(res);
+      if (isGenuineMissingDocumentError(res, info)) return { status: 'not_found' };
+      return { status: 'unavailable' };
+    }
+    const data = (await res.json()) as { fields?: Record<string, FirestoreValue> };
+    if (!data || typeof data !== 'object') return { status: 'unavailable' };
+    const phoneVal = data.fields?.phone;
+    return {
+      status: 'found',
+      phone: phoneVal && 'stringValue' in phoneVal ? phoneVal.stringValue : null,
+    };
+  } catch {
+    return { status: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function syncUserProfileFieldsToFirestoreRest(
+  uid: string,
+  fields: UserProfileFieldsUpdate,
+  preferredBearer?: string,
+): Promise<UserProfileFieldsWriteResult> {
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return 'unavailable';
+  const payload: Record<string, unknown> = {};
+  if (typeof fields.name === 'string' && fields.name.trim()) {
+    payload.name = fields.name.trim().slice(0, 120);
+  }
+  if (fields.preferredLanguage === 'bn' || fields.preferredLanguage === 'hi') {
+    payload.preferredLanguage = fields.preferredLanguage;
+  }
+  if (Object.keys(payload).length === 0) return 'ok';
+  payload.updatedAt = new Date().toISOString();
+  const status = await patchDocWithStatus(
+    `users/${encodeURIComponent(uid)}`,
+    payload,
+    preferredBearer,
+    'must_exist',
+    true,
+  );
+  if (status === 'ok') return 'ok';
+  if (status === 'not_found') return 'not_found';
+  return 'unavailable';
+}
+
+export async function ensureUserProfileDocumentInFirestoreRest(
+  uid: string,
+  fields: UserProfileFieldsUpdate,
+  preferredBearer?: string,
+): Promise<UserProfileFieldsWriteResult> {
+  if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return 'unavailable';
+  const name =
+    typeof fields.name === 'string' && fields.name.trim()
+      ? fields.name.trim().slice(0, 120)
+      : 'Goppo Kahini Listener';
+  const preferredLanguage = fields.preferredLanguage === 'hi' ? 'hi' : 'bn';
+  const now = new Date().toISOString();
+  const status = await patchDocWithStatus(
+    `users/${encodeURIComponent(uid)}`,
+    {
+      uid,
+      name,
+      preferredLanguage,
+      createdAt: now,
+      updatedAt: now,
+    },
+    preferredBearer,
+    'must_not_exist',
+    true,
+  );
+  if (status === 'ok' || status === 'exists') return 'ok';
+  if (status === 'not_found') return 'not_found';
+  return 'unavailable';
+}
+
 export async function syncEntitlementToFirestoreRest(
   user: UserProfile,
   ent: StoryTicketEntitlement,
+  preferredBearer?: string,
 ): Promise<boolean> {
   const uid = user.firebaseUid || user.id;
   if (!uid || !/^[a-zA-Z0-9_-]+$/.test(uid)) return false;
@@ -527,6 +807,7 @@ export async function syncEntitlementToFirestoreRest(
       lastOrderId: ent.lastOrderId,
       updatedAt: ent.updatedAt || new Date().toISOString(),
     },
+    preferredBearer,
   );
 }
 

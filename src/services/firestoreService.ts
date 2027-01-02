@@ -106,16 +106,9 @@ export async function syncUserAccountToFirestore(
 
   try {
     const existing = await getDoc(userRef);
-    if (existing.exists()) {
-      const existingData = existing.data();
-      await setDoc(userRef, {
-        uid: fbUser.uid,
-        name: displayName || existingData.name || 'Listener',
-        preferredLanguage,
-        createdAt: existingData.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
+    // Existing account documents are updated only by the authenticated server helper.
+    // A client setDoc here can remove the server-managed phone field or fail user rules.
+    if (!existing.exists()) {
       await setDoc(userRef, {
         uid: fbUser.uid,
         name: displayName,
@@ -166,6 +159,7 @@ export async function hydrateClientUserFromFirestore(
   let role: UserProfile['role'] = 'listener';
   let permissions: AdminPermission[] | undefined = undefined;
   let storedName = fbUser.displayName || (emailLower ? emailLower.split('@')[0] : '') || 'Listener';
+  let storedPhone: string | undefined = undefined;
   let preferredLanguage: Language = preferredLangOverride || 'bn';
 
   if (db && VALID_ID_REGEX.test(fbUser.uid)) {
@@ -209,6 +203,9 @@ export async function hydrateClientUserFromFirestore(
         const data = userSnap.data();
         if (typeof data.name === 'string' && data.name.trim()) {
           storedName = data.name.trim();
+        }
+        if (typeof data.phone === 'string' && data.phone.trim()) {
+          storedPhone = data.phone.trim();
         }
         if (!preferredLangOverride && (data.preferredLanguage === 'hi' || data.preferredLanguage === 'bn' || data.preferredLanguage === 'en')) {
           preferredLanguage = data.preferredLanguage;
@@ -291,6 +288,7 @@ export async function hydrateClientUserFromFirestore(
       firebaseUid: fbUser.uid,
       name: storedName,
       email: fbUser.email || '',
+      phone: storedPhone,
       role,
       permissions,
       preferredLanguage,

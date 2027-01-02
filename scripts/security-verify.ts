@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createGoppoApp, type GoppoAppOptions } from '../server.ts';
 import { verifyFirebaseIdToken, type VerifiedFirebaseToken } from '../server/firebaseAuth.ts';
+import type { UserProfilePhoneStore } from '../server/firestoreSync.ts';
 
 process.env.GOPPO_NO_AUTOSTART = 'true';
 process.env.GOPPO_DISABLE_CLOUD_METADATA = 'true';
@@ -87,6 +88,43 @@ function makeMinimalPngBuffer(): Buffer {
   ]);
 }
 
+function createMemoryPhoneStore(): UserProfilePhoneStore {
+  const docs = new Map<string, Record<string, unknown>>();
+  return {
+    async readPhone(uid) {
+      const doc = docs.get(uid);
+      if (!doc) return { status: 'not_found' };
+      return { status: 'found', phone: typeof doc.phone === 'string' ? doc.phone : null };
+    },
+    async savePhone(user) {
+      const uid = user.firebaseUid || user.id;
+      if (!uid) return 'failed';
+      const existing = docs.get(uid) || { uid };
+      docs.set(uid, { ...existing, phone: user.phone, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async updateProfileFields(uid, fields) {
+      const existing = docs.get(uid);
+      if (!existing) return 'not_found';
+      docs.set(uid, { ...existing, ...fields, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async ensureUserDocument(uid, fields) {
+      if (!docs.has(uid)) {
+        const now = new Date().toISOString();
+        docs.set(uid, {
+          uid,
+          name: fields.name || 'Goppo Kahini Listener',
+          preferredLanguage: fields.preferredLanguage || 'bn',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return 'ok';
+    },
+  };
+}
+
 async function withServer(
   opts: GoppoAppOptions,
   fn: (baseUrl: string, serverDataDir: string) => Promise<void>,
@@ -97,6 +135,7 @@ async function withServer(
     skipCloudHydration: true,
     disableLiveFirebaseAdmin: true,
     verifyTokenImpl: async (tok: string) => MOCK_TOKENS[tok] || null,
+    userPhoneStoreOverride: createMemoryPhoneStore(),
     ...opts,
   });
 
@@ -185,6 +224,17 @@ async function runTests() {
         headers: { Authorization: 'Bearer tok.alice.jwt' },
       });
       assert.equal(aliceAuth.status, 200);
+
+      // Checkout requires the authenticated user's own valid phone number
+      const alicePhoneSave = await fetch(`${baseUrl}/api/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok.alice.jwt',
+        },
+        body: JSON.stringify({ phone: '9876500002' }),
+      });
+      assert.equal(alicePhoneSave.status, 200);
 
       const hijackAlice = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
@@ -623,6 +673,17 @@ async function runTests() {
           ],
         }),
       });
+
+      // Checkout requires the authenticated user's own valid phone number
+      const bobPhoneSave = await fetch(`${baseUrl}/api/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok.bob.jwt',
+        },
+        body: JSON.stringify({ phone: '9876500001' }),
+      });
+      assert.equal(bobPhoneSave.status, 200);
 
       // Bob creates order
       const bobOrderRes = await fetch(`${baseUrl}/api/orders`, {

@@ -71,6 +71,7 @@ import {
   isPurchasedStory,
 } from '../utils/contentClassification';
 import { ArtworkImage } from './ArtworkImage';
+import { normalizeIndianMobile } from '../utils/phone';
 import { StoryCard } from './StoryCard';
 import { StoryProgressIndicator } from './StoryProgressIndicator';
 
@@ -79,6 +80,8 @@ interface UserLibraryViewProps {
   onChangeLanguage: (lang: Language) => void;
   t: UIStrings;
   user: UserProfile | null;
+  authToken?: string | null;
+  onUserUpdated?: (user: UserProfile) => void;
   storiesInLanguage: StoryItem[];
   allStories: StoryItem[];
   orders: OrderRecord[];
@@ -127,6 +130,8 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   onChangeLanguage,
   t,
   user,
+  authToken,
+  onUserUpdated,
   storiesInLanguage,
   allStories,
   orders,
@@ -146,6 +151,10 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   );
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [nameInput, setNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState(user?.phone || '');
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [phoneNotice, setPhoneNotice] = useState<string | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -184,6 +193,36 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
   useEffect(() => {
     setEmailVerifiedStatus(auth?.currentUser ? auth.currentUser.emailVerified : true);
   }, [user]);
+
+  useEffect(() => {
+    setPhoneInput(user?.phone || '');
+  }, [user?.id, user?.phone]);
+
+  // Load the authenticated user's own saved phone from the profile endpoint.
+  useEffect(() => {
+    if (!user || !authToken) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/profile', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!cancelled && data?.user?.phone) {
+          setPhoneInput(data.user.phone);
+          if (data.user.phone !== user.phone) {
+            onUserUpdated?.({ ...user, ...data.user });
+          }
+        }
+      } catch {
+        // Non-blocking profile refresh
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, authToken]);
 
   const isNotificationsActive =
     notifPermState.supported &&
@@ -451,6 +490,76 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
       setAuthError(formatFirebaseAuthError(err, language).message);
     } finally {
       setAuthBusy(false);
+    }
+  };
+
+  const handleSavePhone = async () => {
+    if (!authToken) {
+      setPhoneNotice(null);
+      setPhoneError(
+        language === 'en'
+          ? 'Please sign in again to update your phone number.'
+          : language === 'bn'
+            ? 'ফোন নম্বর আপডেট করতে আবার লগইন করুন।'
+            : 'फ़ोन नंबर अपडेट करने के लिए फिर से लॉगिन करें।',
+      );
+      return;
+    }
+    const normalized = normalizeIndianMobile(phoneInput);
+    if (!normalized) {
+      setPhoneNotice(null);
+      setPhoneError(
+        language === 'en'
+          ? 'Enter a valid 10-digit Indian mobile number (starting with 6-9).'
+          : language === 'bn'
+            ? 'সঠিক ১০ সংখ্যার ভারতীয় মোবাইল নম্বর দিন (৬-৯ দিয়ে শুরু)।'
+            : 'सही 10 अंकों का भारतीय मोबाइल नंबर दर्ज करें (6-9 से शुरू)।',
+      );
+      return;
+    }
+    setPhoneBusy(true);
+    setPhoneError(null);
+    setPhoneNotice(null);
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ phone: normalized }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPhoneError(
+          data.error ||
+            (language === 'en'
+              ? 'Could not save your phone number.'
+              : language === 'bn'
+                ? 'ফোন নম্বর সংরক্ষণ করা যায়নি।'
+                : 'फ़ोन नंबर सहेजा नहीं जा सका।'),
+        );
+        return;
+      }
+      setPhoneInput(normalized);
+      if (data.user) onUserUpdated?.(data.user);
+      setPhoneNotice(
+        language === 'en'
+          ? 'Phone number saved.'
+          : language === 'bn'
+            ? 'ফোন নম্বর সংরক্ষিত হয়েছে।'
+            : 'फ़ोन नंबर सहेजा गया।',
+      );
+    } catch {
+      setPhoneError(
+        language === 'en'
+          ? 'Network error. Please try again.'
+          : language === 'bn'
+            ? 'নেটওয়ার্ক সমস্যা। আবার চেষ্টা করুন।'
+            : 'नेटवर्क समस्या। फिर से प्रयास करें।',
+      );
+    } finally {
+      setPhoneBusy(false);
     }
   };
 
@@ -984,6 +1093,43 @@ export const UserLibraryView: React.FC<UserLibraryViewProps> = ({
                     <div className="flex items-center justify-between py-2 border-b border-white/[0.04]">
                       <span className="text-[#A69E95]">{t.library.nameLabel}</span>
                       <span className="font-medium text-[#F5F2EB]">{user.name}</span>
+                    </div>
+
+                    <div className="py-2 border-b border-white/[0.04] space-y-2">
+                      <span className="text-[#A69E95] block">
+                        {language === 'en' ? 'Mobile Number (for payment)' : language === 'bn' ? 'মোবাইল নম্বর (পেমেন্টের জন্য)' : 'मोबाइल नंबर (भुगतान के लिए)'}
+                      </span>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          autoComplete="tel"
+                          value={phoneInput}
+                          onChange={(e) => {
+                            setPhoneInput(e.target.value);
+                            setPhoneError(null);
+                            setPhoneNotice(null);
+                          }}
+                          placeholder={language === 'en' ? '10-digit mobile number' : language === 'bn' ? '১০ সংখ্যার মোবাইল নম্বর' : '10 अंकों का मोबाइल नंबर'}
+                          className="flex-1 h-10 px-3 rounded-xl bg-[#0B090E] border border-white/[0.08] text-sm text-[#F5F2EB] focus:outline-none focus:border-[#EF4444]"
+                        />
+                        <button
+                          type="button"
+                          disabled={phoneBusy}
+                          onClick={() => void handleSavePhone()}
+                          className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#B91C1C] hover:brightness-110 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {phoneBusy
+                            ? language === 'en' ? 'Saving...' : language === 'bn' ? 'সংরক্ষণ হচ্ছে...' : 'सहेज रहे हैं...'
+                            : language === 'en' ? 'Save Phone' : language === 'bn' ? 'ফোন সংরক্ষণ করুন' : 'फ़ोन सहेजें'}
+                        </button>
+                      </div>
+                      {phoneError && (
+                        <p className="text-xs text-red-300">{phoneError}</p>
+                      )}
+                      {phoneNotice && (
+                        <p className="text-xs text-emerald-300">{phoneNotice}</p>
+                      )}
                     </div>
                     <div className="flex items-center justify-between py-2 border-b border-white/[0.04]">
                       <span className="text-[#A69E95]">{t.switchLanguagePrompt}</span>

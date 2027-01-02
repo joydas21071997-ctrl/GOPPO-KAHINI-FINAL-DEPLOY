@@ -163,6 +163,8 @@ export interface UserProfile {
   firebaseUid?: string;
   name: string;
   email: string;
+  /** Saved Indian mobile number (10 digits) used for Cashfree checkout prefill. */
+  phone?: string;
   role: UserRole;
   permissions?: AdminPermission[];
   preferredLanguage: Language;

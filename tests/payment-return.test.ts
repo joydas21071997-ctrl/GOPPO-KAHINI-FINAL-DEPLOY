@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createGoppoApp } from '../server.ts';
+import type { UserProfilePhoneStore } from '../server/firestoreSync.ts';
 
 process.env.GOPPO_NO_AUTOSTART = 'true';
 process.env.GOPPO_DISABLE_CLOUD_METADATA = 'true';
@@ -23,6 +24,43 @@ let lastCreateBody: Record<string, unknown> | null = null;
 let lastOrderAmount = 0;
 let cfStatus = 'ACTIVE';
 let cfPayments: Array<Record<string, unknown>> = [];
+
+function createMemoryPhoneStore(): UserProfilePhoneStore {
+  const docs = new Map<string, Record<string, unknown>>();
+  return {
+    async readPhone(uid) {
+      const doc = docs.get(uid);
+      if (!doc) return { status: 'not_found' };
+      return { status: 'found', phone: typeof doc.phone === 'string' ? doc.phone : null };
+    },
+    async savePhone(user) {
+      const uid = user.firebaseUid || user.id;
+      if (!uid) return 'failed';
+      const existing = docs.get(uid) || { uid };
+      docs.set(uid, { ...existing, phone: user.phone, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async updateProfileFields(uid, fields) {
+      const existing = docs.get(uid);
+      if (!existing) return 'not_found';
+      docs.set(uid, { ...existing, ...fields, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async ensureUserDocument(uid, fields) {
+      if (!docs.has(uid)) {
+        const now = new Date().toISOString();
+        docs.set(uid, {
+          uid,
+          name: fields.name || 'Goppo Kahini Listener',
+          preferredLanguage: fields.preferredLanguage || 'bn',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return 'ok';
+    },
+  };
+}
 
 function writeState() {
   fs.writeFileSync(
@@ -107,6 +145,7 @@ beforeAll(async () => {
     allowSandboxOverride: false,
     skipCloudHydration: true,
     disableLiveFirebaseAdmin: true,
+    userPhoneStoreOverride: createMemoryPhoneStore(),
     paymentGatewayOverride: {
       enabled: true,
       provider: 'cashfree',
@@ -137,19 +176,37 @@ afterAll(async () => {
   }
 });
 
-async function loginListener() {
+async function loginListener(email = 'return-test@example.test') {
   const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'return-test@example.test', name: 'Return Test' }),
+    body: JSON.stringify({ email, name: 'Return Test' }),
   });
   expect(res.status).toBe(200);
   return res.json() as Promise<{ token: string; user: { id: string } }>;
 }
 
+async function saveProfilePhone(token: string, phone: string): Promise<Response> {
+  return fetch(`${baseUrl}/api/profile`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ phone }),
+  });
+}
+
+async function loginListenerWithPhone(email = 'return-test@example.test', phone = '9876543210') {
+  const login = await loginListener(email);
+  const saved = await saveProfilePhone(login.token, phone);
+  expect(saved.status).toBe(200);
+  return login;
+}
+
 describe('payment return URL', () => {
   test('story ticket order returns to the original story page', async () => {
-    const login = await loginListener();
+    const login = await loginListenerWithPhone();
     const res = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {
@@ -172,7 +229,7 @@ describe('payment return URL', () => {
   });
 
   test('N Pass order returns to the library page', async () => {
-    const login = await loginListener();
+    const login = await loginListenerWithPhone();
     const res = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {
@@ -195,7 +252,7 @@ describe('payment return URL', () => {
 
 describe('payment verification retry', () => {
   test('returns pending first, then verifies after payment completion', async () => {
-    const login = await loginListener();
+    const login = await loginListenerWithPhone();
     cfStatus = 'ACTIVE';
     cfPayments = [];
 
@@ -263,7 +320,7 @@ describe('payment verification retry', () => {
 });
 describe('payment return path safety', () => {
   test('ignores unsafe client-provided returnPath and uses the story page', async () => {
-    const login = await loginListener();
+    const login = await loginListenerWithPhone();
     const res = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {
@@ -286,7 +343,7 @@ describe('payment return path safety', () => {
   });
 
   test('accepts a safe matching returnPath', async () => {
-    const login = await loginListener();
+    const login = await loginListenerWithPhone();
     const res = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {
@@ -306,5 +363,81 @@ describe('payment return path safety', () => {
     expect(lastCreateBody?.order_meta).toMatchObject({
       return_url: `${EXPECTED_BASE}/series/${STORY_ID}?cf_order_id={order_id}`,
     });
+  });
+});
+
+describe('checkout phone number validation', () => {
+  test('rejects order creation when the authenticated user has no saved phone', async () => {
+    const login = await loginListener('no-phone@example.test');
+    const res = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${login.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+      }),
+    });
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.reason).toBe('PHONE_REQUIRED');
+  });
+
+  test('rejects invalid phone numbers and normalizes a valid Indian mobile', async () => {
+    const login = await loginListener('invalid-phone@example.test');
+    const invalid = await saveProfilePhone(login.token, '12345');
+    expect(invalid.status).toBe(400);
+    const invalidData = await invalid.json();
+    expect(invalidData.reason).toBe('INVALID_PHONE');
+
+    const valid = await saveProfilePhone(login.token, '+91 98765 43210');
+    expect(valid.status).toBe(200);
+    const validData = await valid.json();
+    expect(validData.user.phone).toBe('9876543210');
+  });
+
+  test('each user receives their own phone and cannot use another user phone', async () => {
+    const userA = await loginListenerWithPhone('phone-a@example.test', '9811111111');
+    const userB = await loginListenerWithPhone('phone-b@example.test', '9822222222');
+
+    const orderA = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userA.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+        customerPhone: '9811111111',
+      }),
+    });
+    expect(orderA.status).toBe(200);
+    const bodyA = lastCreateBody as { customer_details?: { customer_phone?: string } };
+    expect(bodyA.customer_details?.customer_phone).toBe('9811111111');
+
+    const orderB = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userB.token}`,
+      },
+      body: JSON.stringify({
+        itemType: 'story_ticket',
+        storyId: STORY_ID,
+        paymentMethod: 'upi',
+        language: 'bn',
+        customerPhone: '9811111111',
+      }),
+    });
+    expect(orderB.status).toBe(400);
+    const bodyB = await orderB.json();
+    expect(bodyB.reason).toBe('PHONE_MISMATCH');
   });
 });
