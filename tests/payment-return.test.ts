@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createGoppoApp } from '../server.ts';
+import type { UserProfilePhoneStore } from '../server/firestoreSync.ts';
 
 process.env.GOPPO_NO_AUTOSTART = 'true';
 process.env.GOPPO_DISABLE_CLOUD_METADATA = 'true';
@@ -23,6 +24,43 @@ let lastCreateBody: Record<string, unknown> | null = null;
 let lastOrderAmount = 0;
 let cfStatus = 'ACTIVE';
 let cfPayments: Array<Record<string, unknown>> = [];
+
+function createMemoryPhoneStore(): UserProfilePhoneStore {
+  const docs = new Map<string, Record<string, unknown>>();
+  return {
+    async readPhone(uid) {
+      const doc = docs.get(uid);
+      if (!doc) return { status: 'not_found' };
+      return { status: 'found', phone: typeof doc.phone === 'string' ? doc.phone : null };
+    },
+    async savePhone(user) {
+      const uid = user.firebaseUid || user.id;
+      if (!uid) return 'failed';
+      const existing = docs.get(uid) || { uid };
+      docs.set(uid, { ...existing, phone: user.phone, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async updateProfileFields(uid, fields) {
+      const existing = docs.get(uid);
+      if (!existing) return 'not_found';
+      docs.set(uid, { ...existing, ...fields, updatedAt: new Date().toISOString() });
+      return 'ok';
+    },
+    async ensureUserDocument(uid, fields) {
+      if (!docs.has(uid)) {
+        const now = new Date().toISOString();
+        docs.set(uid, {
+          uid,
+          name: fields.name || 'Goppo Kahini Listener',
+          preferredLanguage: fields.preferredLanguage || 'bn',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return 'ok';
+    },
+  };
+}
 
 function writeState() {
   fs.writeFileSync(
@@ -107,6 +145,7 @@ beforeAll(async () => {
     allowSandboxOverride: false,
     skipCloudHydration: true,
     disableLiveFirebaseAdmin: true,
+    userPhoneStoreOverride: createMemoryPhoneStore(),
     paymentGatewayOverride: {
       enabled: true,
       provider: 'cashfree',

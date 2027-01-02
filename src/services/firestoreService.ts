@@ -106,16 +106,9 @@ export async function syncUserAccountToFirestore(
 
   try {
     const existing = await getDoc(userRef);
-    if (existing.exists()) {
-      const existingData = existing.data();
-      await setDoc(userRef, {
-        uid: fbUser.uid,
-        name: displayName || existingData.name || 'Listener',
-        preferredLanguage,
-        createdAt: existingData.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
+    // Existing account documents are updated only by the authenticated server helper.
+    // A client setDoc here can remove the server-managed phone field or fail user rules.
+    if (!existing.exists()) {
       await setDoc(userRef, {
         uid: fbUser.uid,
         name: displayName,

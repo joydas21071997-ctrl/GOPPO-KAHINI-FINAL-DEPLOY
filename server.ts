@@ -55,8 +55,11 @@ import {
   syncOrderToFirestoreRest,
   syncStoryToFirestoreRest,
   syncUserPhoneToFirestoreRest,
+  syncUserProfileFieldsToFirestoreRest,
+  ensureUserProfileDocumentInFirestoreRest,
   type OrderLookupResult,
   type StoryLookupResult,
+  type UserProfilePhoneStore,
 } from './server/firestoreSync.ts';
 import {
   createSignedMediaToken,
@@ -154,6 +157,7 @@ export interface GoppoAppOptions {
     preferredBearer?: string,
   ) => Promise<StoryLookupResult>;
   firestoreOrderFetcherOverride?: (orderId: string) => Promise<OrderLookupResult>;
+  userPhoneStoreOverride?: UserProfilePhoneStore;
 }
 
 export function createGoppoApp(options: GoppoAppOptions = {}) {
@@ -165,7 +169,8 @@ export function createGoppoApp(options: GoppoAppOptions = {}) {
       options.messagingOverride ||
       options.disableLiveFirebaseAdmin ||
       options.firestoreStoryFetcherOverride ||
-      options.firestoreOrderFetcherOverride,
+      options.firestoreOrderFetcherOverride ||
+      options.userPhoneStoreOverride,
   );
   if (IS_CLOUD_RUN && process.env.NODE_ENV === 'production' && !IS_TEST_HARNESS && HAS_TEST_OVERRIDES) {
     throw new Error(
@@ -182,6 +187,15 @@ export function createGoppoApp(options: GoppoAppOptions = {}) {
     (typeof options.allowSandboxOverride === 'boolean'
       ? options.allowSandboxOverride
       : process.env.ALLOW_SANDBOX_PAYMENT === 'true');
+
+  const profilePhoneStore: UserProfilePhoneStore = options.userPhoneStoreOverride || {
+    readPhone: (uid, preferredBearer) => fetchUserPhoneFromFirestoreRest(uid, preferredBearer),
+    savePhone: (user, preferredBearer) => syncUserPhoneToFirestoreRest(user, preferredBearer),
+    updateProfileFields: (uid, fields, preferredBearer) =>
+      syncUserProfileFieldsToFirestoreRest(uid, fields, preferredBearer),
+    ensureUserDocument: (uid, fields, preferredBearer) =>
+      ensureUserProfileDocumentInFirestoreRest(uid, fields, preferredBearer),
+  };
 
   let runtimeGatewayConfig: {
     provider: 'cashfree' | 'razorpay' | 'sandbox';
@@ -585,6 +599,7 @@ async function resolveFirebaseUserProfile(
   verified: VerifiedFirebaseToken,
   preferredLangOverride?: Language,
   clientNameOverride?: string,
+  syncProfileDocument = false,
 ): Promise<UserProfile> {
   const existing = findExistingUserForFirebase(verified);
 
@@ -637,6 +652,8 @@ async function resolveFirebaseUserProfile(
     (verified.email ? verified.email.split('@')[0] : 'Goppo Kahini User');
 
   if (existing) {
+    const previousName = existing.name;
+    const previousLanguage = existing.preferredLanguage;
     existing.firebaseUid = verified.uid;
     existing.role = resolvedRole;
     existing.permissions = resolvedPermissions;
@@ -650,6 +667,25 @@ async function resolveFirebaseUserProfile(
     }
     ensureUserEntitlements(existing);
     saveState();
+    if (syncProfileDocument) {
+      await profilePhoneStore
+        .ensureUserDocument(
+          verified.uid,
+          { name: existing.name, preferredLanguage: existing.preferredLanguage },
+          token,
+        )
+        .catch(() => 'unavailable');
+      if (existing.name !== previousName || existing.preferredLanguage !== previousLanguage) {
+        const fields: { name?: string; preferredLanguage?: Language } = {};
+        if (existing.name !== previousName) fields.name = existing.name;
+        if (existing.preferredLanguage !== previousLanguage) {
+          fields.preferredLanguage = existing.preferredLanguage;
+        }
+        await profilePhoneStore
+          .updateProfileFields(verified.uid, fields, token)
+          .catch(() => 'unavailable');
+      }
+    }
     return existing;
   }
 
@@ -672,6 +708,13 @@ async function resolveFirebaseUserProfile(
   };
   state.users[newId] = created;
   saveState();
+  await profilePhoneStore
+    .ensureUserDocument(
+      verified.uid,
+      { name: created.name, preferredLanguage: created.preferredLanguage },
+      token,
+    )
+    .catch(() => 'unavailable');
   return created;
 }
 
@@ -1240,6 +1283,7 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       verified,
       preferredLanguage,
       clientNameOverride,
+      true,
     );
 
     res.json({
@@ -1250,20 +1294,39 @@ function isUploadFilePubliclyAccessible(fileName: string): {
   });
 
   // Resolve the authenticated user's own saved phone number (never another user's).
-  const resolveAuthoritativeProfilePhone = async (user: UserProfile): Promise<string | null> => {
-    const local = normalizeIndianMobile(user.phone);
-    if (local) return local;
-    if (isProdRuntime()) {
-      const uid = user.firebaseUid || user.id;
-      const cloud = await fetchUserPhoneFromFirestoreRest(uid);
-      const normalized = normalizeIndianMobile(cloud || undefined);
-      if (normalized) {
-        user.phone = normalized;
-        saveState();
-        return normalized;
+  const resolveAuthoritativeProfilePhone = async (
+    user: UserProfile,
+    preferredBearer?: string,
+  ): Promise<
+    | { status: 'ok'; phone: string | null }
+    | { status: 'not_found' }
+    | { status: 'unavailable' }
+  > => {
+    if (user.firebaseUid) {
+      const cloud = await profilePhoneStore
+        .readPhone(user.firebaseUid, preferredBearer)
+        .catch(() => ({ status: 'unavailable' as const }));
+      if (cloud.status === 'unavailable') {
+        return { status: 'unavailable' };
       }
+      if (cloud.status === 'not_found') {
+        return { status: 'not_found' };
+      }
+      const normalized = normalizeIndianMobile(cloud.phone || undefined);
+      if (normalized) {
+        if (user.phone !== normalized) {
+          user.phone = normalized;
+          saveState();
+        }
+        return { status: 'ok', phone: normalized };
+      }
+      if (user.phone !== undefined) {
+        delete user.phone;
+        saveState();
+      }
+      return { status: 'ok', phone: null };
     }
-    return null;
+    return { status: 'ok', phone: normalizeIndianMobile(user.phone) || null };
   };
 
   // GET /api/profile - return the authenticated user's own profile (including saved phone)
@@ -1273,7 +1336,24 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    await resolveAuthoritativeProfilePhone(user);
+    const phoneResult = await resolveAuthoritativeProfilePhone(
+      user,
+      extractBearerToken(req),
+    );
+    if (phoneResult.status === 'not_found') {
+      res.status(409).json({
+        error: 'Your profile is not ready yet. Please sign in again and retry.',
+        reason: 'PROFILE_NOT_READY',
+      });
+      return;
+    }
+    if (phoneResult.status === 'unavailable') {
+      res.status(503).json({
+        error: 'Unable to verify your saved phone number. Please try again shortly.',
+        reason: 'PROFILE_PHONE_UNAVAILABLE',
+      });
+      return;
+    }
     res.json({ user });
   });
 
@@ -1293,9 +1373,27 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       });
       return;
     }
+    if (user.firebaseUid) {
+      const writeResult = await profilePhoneStore
+        .savePhone({ ...user, phone: normalized }, extractBearerToken(req))
+        .catch(() => 'unavailable' as const);
+      if (writeResult === 'not_found') {
+        res.status(409).json({
+          error: 'Your profile is not ready yet. Please sign in again and retry.',
+          reason: 'PROFILE_NOT_READY',
+        });
+        return;
+      }
+      if (writeResult !== 'ok') {
+        res.status(503).json({
+          error: 'Could not save your phone number. Please try again.',
+          reason: 'FIRESTORE_WRITE_FAILED',
+        });
+        return;
+      }
+    }
     user.phone = normalized;
     saveState();
-    await syncUserPhoneToFirestoreRest(user).catch(() => false);
     res.json({ ok: true, user });
   });
 
@@ -1579,7 +1677,25 @@ function isUploadFilePubliclyAccessible(fileName: string): {
       typeof req.body?.returnPath === 'string' ? req.body.returnPath.trim() : '';
 
     // The saved profile phone is the only allowed source for Cashfree customer_phone.
-    const profilePhone = await resolveAuthoritativeProfilePhone(user);
+    const phoneResult = await resolveAuthoritativeProfilePhone(
+      user,
+      extractBearerToken(req),
+    );
+    if (phoneResult.status === 'not_found') {
+      res.status(409).json({
+        error: 'Your profile is not ready yet. Please sign in again and retry.',
+        reason: 'PROFILE_NOT_READY',
+      });
+      return;
+    }
+    if (phoneResult.status === 'unavailable') {
+      res.status(503).json({
+        error: 'Unable to verify your saved phone number. Please try again shortly.',
+        reason: 'PHONE_VERIFICATION_UNAVAILABLE',
+      });
+      return;
+    }
+    const profilePhone = phoneResult.phone;
     if (!profilePhone) {
       res.status(400).json({
         error: 'A valid Indian mobile number is required before checkout. Add your phone number in your profile.',

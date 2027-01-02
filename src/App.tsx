@@ -292,7 +292,27 @@ export default function App() {
           const freshToken = await redirectCred.user.getIdToken();
           localStorage.setItem(STORAGE_TOKEN_KEY, freshToken);
           setAuthToken(freshToken);
-          const hydrated = await hydrateClientUserFromFirestore(redirectCred.user, language);
+          let hydrated = await hydrateClientUserFromFirestore(redirectCred.user, language);
+          try {
+            const res = await fetch('/api/auth/firebase', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${freshToken}`,
+              },
+              body: JSON.stringify({ language }),
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data?.user) {
+              hydrated = {
+                user: data.user,
+                orders: data.orders || [],
+                progress: data.progress || [],
+              };
+            }
+          } catch {
+            // Static hosting or offline fallback keeps the Firestore client hydration.
+          }
           if (!cancelled) {
             setUser(hydrated.user);
             setOrders(hydrated.orders);
